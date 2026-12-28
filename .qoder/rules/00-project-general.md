@@ -18,7 +18,7 @@ glob:
 | SDK | `environment.sdk: ^3.13.3` |
 | 平台 | Android / Web / Windows（Web 能力受限，见 Isolate 规则） |
 | 版本号 | 以 `pubspec.yaml` 的 `version` 为准（README 顶部可能滞后，不要以它判断版本） |
-| 核心依赖 | 仅 `audioplayers` + `shared_preferences` |
+| 核心依赖 | `audioplayers` + `shared_preferences` + `url_launcher`（仅限设置页「关于」点击打开项目仓库，调起系统浏览器，不算运行期联网） |
 
 ## 三条不可动摇的原则
 

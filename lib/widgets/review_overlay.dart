@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 
 import '../core/chess_model.dart';
 import '../core/move_analyzer.dart';
+import 'app_font.dart';
 import 'board_metrics.dart';
 
 /// 评级 → 中文短标签（单字/双字，供角标与列表共用）
@@ -177,6 +178,7 @@ class ReviewPainter extends CustomPainter {
       text: TextSpan(
         text: text,
         style: TextStyle(
+          fontFamily: kAppFontFamily, // 自绘角标不走主题继承，显式指定离线字体
           color: Colors.white,
           fontSize: r * 1.2,
           fontWeight: FontWeight.bold,

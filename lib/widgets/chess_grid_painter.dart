@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/chess_board.dart';
+import 'app_font.dart';
 import 'board_metrics.dart';
 
 class ChessGridPainter extends CustomPainter {
@@ -90,6 +91,7 @@ class ChessGridPainter extends CustomPainter {
         text: TextSpan(
           text: text,
           style: TextStyle(
+            fontFamily: kAppFontFamily, // 自绘文字不走主题继承，显式指定离线字体
             fontSize: fontSize,
             fontWeight: FontWeight.bold,
             color: Colors.brown.shade900.withValues(alpha: 0.75),

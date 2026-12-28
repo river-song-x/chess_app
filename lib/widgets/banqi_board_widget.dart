@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import '../core/banqi_board.dart';
 import '../core/chess_model.dart';
+import 'app_font.dart';
 import 'chess_piece_widget.dart';
 
 /// 翻棋布局度量：以正方形格子为基础，中间留河道
@@ -348,6 +349,7 @@ class _BanqiGridPainter extends CustomPainter {
         text: TextSpan(
           text: text,
           style: TextStyle(
+            fontFamily: kAppFontFamily, // 自绘文字不走主题继承，显式指定离线字体
             fontSize: fontSize,
             fontWeight: FontWeight.bold,
             color: Colors.brown.shade900.withValues(alpha: 0.55),

@@ -8,6 +8,7 @@ import 'pages/home_page.dart';
 import 'services/endgame_service.dart';
 import 'services/opening_book_service.dart';
 import 'services/settings_service.dart';
+import 'widgets/app_font.dart';
 
 /// 应用入口函数，启动 Flutter 应用
 Future<void> main() async {
@@ -31,7 +32,12 @@ class XiangqiApp extends StatelessWidget {
     return MaterialApp(
       title: '中国象棋',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(primarySwatch: Colors.brown),
+      // 离线打包中文字体（与 card_app 同源）：Web/CanvasKit 无 gstatic 网络回退时
+      // 仍能渲染中文/拉丁；自绘 TextPainter 不走主题继承，另见 widgets/app_font.dart
+      theme: ThemeData(
+        primarySwatch: Colors.brown,
+        fontFamily: kAppFontFamily,
+      ),
       home: const GameModePage(),
     );
   }

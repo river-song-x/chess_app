@@ -5,6 +5,8 @@
 
 **版本：v1.0.32 (build 33)**
 
+**项目地址**：<https://github.com/river-song-x/chess_app>
+
 **Copyright © 2026 river-song** · 本项目采用 [AGPL-3.0](LICENSE) 协议开源，完整条款见 [LICENSE](LICENSE)。
 
 ## ✨ 功能特性
@@ -155,6 +157,8 @@
 - **局面评估条**：红左黑右填充横条，等分=均势，优势方色区更长并显示引擎综合评估分
   （厘兵制，1 兵≈100 分，纯静态读盘每步刷新）；底部控制栏按钮展开/收起（默认收起，选择记入设置）；暗棋隐藏防暗子信息泄露
 - 音效：走子 / 吃子 / 将军 / 绝杀
+- **离线字体**：全局内置 DroidSansFallback 中文字体（随包分发），Web 端无网络字体回退时断网也不花屏；
+  棋盘刻字、复盘角标等自绘文字同样绑定离线字体
 - 应用内 AI 搜索日志面板（仅 debug / profile 构建显示）
 
 ### ⚙️ 应用设置页（持久化）
@@ -168,6 +172,8 @@
   防误调棋力崩坏；所有默认值 = 历史行为，不改设置则与旧版本完全一致
 - **存档备份**：一键把通关进度/历史对局/自摆收藏局面/设置打包为 JSON 文本导出到剪贴板，新环境粘贴导入即恢复
   （同签名覆盖安装本就保留数据；卸载重装/清除数据/换设备前建议先导出）
+- **关于**：设置页底部「关于」卡片展示作者与项目 GitHub 地址，点击地址直接调起系统浏览器打开仓库
+  （打开失败自动兜底复制到剪贴板），另备「复制项目地址」一键复制按钮
 
 ### 🎬 动画体系（2D 假 3D）
 
@@ -213,6 +219,9 @@
 - **SDK**：^3.13.3
 - **音频**：audioplayers
 - **设置与历史对局持久化**：shared_preferences
+- **外链跳转**：url_launcher（仅设置页「关于」卡片点击打开项目仓库，调起系统浏览器，App 运行期仍零联网）
+- **离线字体**：随包内置 DroidSansFallback（全局中文字体）+ DejaVuSans（符号兜底），Web/CanvasKit 无网络字体
+  回退时断网也能正常渲染中文/拉丁，不再花屏（与 card_app 同源方案）
 - **平台支持**：Android / Web / Windows
 
 ## 📁 项目结构
@@ -246,6 +255,7 @@ lib/
 │   ├── history_page.dart          # 历史对局列表（终局/存档两态、玩家视角胜负、复盘入口、继续/左滑删除/清空全部）
 │   └── replay_page.dart           # 对局回放（步进/步退/首尾 + 滑杆，快照+序列重建；复盘模式叠加箭头/角标 + 时间轴）
 ├── widgets/                       # 渲染层
+│   ├── app_font.dart              # 离线字体家族常量（主题 fontFamily 与自绘 TextPainter 共用口径）
 │   ├── board_metrics.dart         # 棋盘几何度量与翻转坐标反演（渲染/命中共享权威源）
 │   ├── chess_board_widget.dart    # 棋盘组合（抛物线飞行位移器、吃子尸体驻留、提示层、支招高亮层、复盘叠加层、阵亡区）
 │   ├── banqi_board_widget.dart    # 翻棋棋盘渲染（4×8 格子、楚河汉界、复用 ChessPieceWidget 圆柱与翻牌动画）
@@ -269,6 +279,7 @@ lib/
     └── sound_service.dart         # 音效服务（受设置页总开关控制；静态播放器页面退出不销毁，被销毁后惰性重建防跨局哑火）
 assets/
 ├── audio/                         # 走子/吃子音效
+├── fonts/                         # 离线字体（DroidSansFallback 全局中文 + DejaVuSans 符号兜底，随包分发）
 ├── book/standard.json             # 开局库成品书（人谱统计 v2，随包分发）
 └── endgames/                      # 残局题集 JSON（v2 变着树；和局题 result:'draw' 尾部追加，旧题号不变）
 tool/                              # 开发机造谱工具（App 不依赖，pgns 谱源与缓存已 gitignore）
@@ -509,3 +520,5 @@ keytool -printcert -jarfile build/app/outputs/flutter-apk/app-release.apk
 ## 👨‍💻 作者
 
 river-song
+
+**项目仓库**：<https://github.com/river-song-x/chess_app>（欢迎 Issue / PR）

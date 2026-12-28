@@ -6,12 +6,16 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../services/backup_service.dart';
 import '../services/settings_service.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
+
+  /// 项目仓库地址（与 README 保持一致）
+  static const _repoUrl = 'https://github.com/river-song-x/chess_app';
 
   @override
   Widget build(BuildContext context) {
@@ -195,6 +199,90 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
             ),
+            const SizedBox(height: 16),
+            // 关于：作者与项目仓库地址——点击调起系统浏览器打开，
+            // 打开失败（无可用浏览器等）自动兜底复制；另留复制按钮
+            Card(
+              color: Colors.brown.shade50,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.info_outline,
+                          size: 28,
+                          color: Colors.brown.shade700,
+                        ),
+                        const SizedBox(width: 16),
+                        const Text('关于我的', style: TextStyle(fontSize: 16)),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Row(
+                      children: [
+                        Text('作者：', style: TextStyle(fontSize: 14)),
+                        Text(
+                          'river-song',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    // 整行可点：蓝色下划线 + 外链图标提示可点击打开
+                    InkWell(
+                      onTap: () => _openRepo(context),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          children: [
+                            const Text(
+                              '项目地址：',
+                              style: TextStyle(fontSize: 14),
+                            ),
+                            Flexible(
+                              child: Text(
+                                _repoUrl,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  color: Colors.blue.shade700,
+                                  decoration: TextDecoration.underline,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.open_in_new,
+                              size: 16,
+                              color: Colors.blue.shade700,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'AGPL-3.0 开源 · 欢迎 Issue / PR',
+                      style: TextStyle(fontSize: 12, color: Colors.black54),
+                    ),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.copy, size: 18),
+                        label: const Text('复制项目地址'),
+                        onPressed: () => _copyRepoUrl(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             const SizedBox(height: 12),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -207,6 +295,37 @@ class SettingsPage extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// 点击项目地址：调起系统浏览器打开仓库；失败则兜底复制到剪贴板并提示
+  Future<void> _openRepo(BuildContext context) async {
+    var opened = false;
+    try {
+      opened = await launchUrl(
+        Uri.parse(_repoUrl),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {
+      opened = false;
+    }
+    if (!opened) {
+      await Clipboard.setData(const ClipboardData(text: _repoUrl));
+    }
+    if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(content: Text(opened ? '正在打开项目主页…' : '无法打开浏览器，项目地址已复制')),
+    );
+  }
+
+  /// 复制项目仓库地址到剪贴板
+  Future<void> _copyRepoUrl(BuildContext context) async {
+    await Clipboard.setData(const ClipboardData(text: _repoUrl));
+    if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(const SnackBar(content: Text('项目地址已复制到剪贴板')));
   }
 
   /// 导出全部存档数据到剪贴板（成功/失败均 SnackBar 反馈）
