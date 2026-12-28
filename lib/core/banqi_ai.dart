@@ -107,10 +107,15 @@ class BanqiAiEngine {
   }
 
   /// 主入口：给定当前盘面与 AI 阵营，返回最佳动作
+  ///
+  /// [repeatLimit] 重复禁走阈值（1 = 不复现任何已走局面，防长将/长捉刷重复）；
+  /// 为 0 时关闭过滤。过滤后若无可走动作（AI 被掏空），由对局页按「不变作和」裁断，
+  /// 本方法退回全量动作仅作为最末尾的兜底（不应发生，对局页会先行拦截）。
   static BanqiAiResult getBestMove(
     BanqiBoard board,
     ChessColor aiColor, {
     BanqiAiDifficulty difficulty = BanqiAiDifficulty.medium,
+    int repeatLimit = 1,
   }) {
     final (samples, depth, timeMs) = banqiAiParams(difficulty);
     final rng = Random();
@@ -126,7 +131,19 @@ class BanqiAiEngine {
     }
 
     // ── 枚举所有合法动作 ──
-    final actions = _enumerateActions(board);
+    var actions = _enumerateActions(board);
+    // ── 重复禁走过滤：排除会造成超限同形的动作（防长捉/长将刷重复，逼 AI 变着）──
+    if (repeatLimit > 0 && board.positionKeyHistory.isNotEmpty && actions.length > 1) {
+      final nonRepeating = actions.where((a) => !board.isRepetitionForbidden(
+        fr: a.from.x,
+        fc: a.from.y,
+        tr: a.to.x,
+        tc: a.to.y,
+        isReveal: a.isReveal,
+        limit: repeatLimit,
+      )).toList();
+      if (nonRepeating.isNotEmpty) actions = nonRepeating;
+    }
     if (actions.isEmpty) {
       return BanqiAiResult(
         action: BanqiAiAction(

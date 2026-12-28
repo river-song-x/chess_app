@@ -464,6 +464,172 @@ void main() {
     });
   });
 
+  group('长捉 / 重复禁走', () {
+    test('computePositionKey：行棋方不同则 key 不同，同一局面不同调用则相同', () {
+      final b = _emptyBoard();
+      b.colorAssigned = true;
+      b.currentTurn = ChessColor.red;
+      _put(b, 1, 1, ChessType.rook, ChessColor.red);
+      final keyRed = b.computePositionKey();
+      b.currentTurn = ChessColor.black;
+      final keyBlack = b.computePositionKey();
+      expect(keyRed, isNot(keyBlack));
+      b.currentTurn = ChessColor.red;
+      expect(b.computePositionKey(), keyRed);
+    });
+
+    test('重复禁走分界：目标局面已出现 limit 次则该着被禁，少一次放行', () {
+      final b = _emptyBoard();
+      b.colorAssigned = true;
+      b.currentTurn = ChessColor.red;
+      _put(b, 0, 0, ChessType.rook, ChessColor.red);
+      _put(b, 3, 7, ChessType.king, ChessColor.black); // 远离，红车未被攻击→非躲捉，走纯计数
+      // 计算红车 (0,0)->(1,0) 落定后的 key（仅用于伪造历史，不常驻盘面）
+      b.makeMove(0, 0, 1, 0);
+      final k = b.positionKeyHistory.last;
+      b.undoMove();
+      // 历史中该 key 出现 2 次：limit=3 时再走仅促成第 3 次同形 → 尚未达禁阈
+      b.positionKeyHistory.addAll([k, k]);
+      expect(b.isRepetitionForbidden(
+        fr: 0, fc: 0, tr: 1, tc: 0, isReveal: false, limit: 3,
+      ), false, reason: '第 3 次同形应放行');
+      // 再补一次达 3 次：limit=3 时再走即第 4 次同形 → 禁
+      b.positionKeyHistory.add(k);
+      expect(b.isRepetitionForbidden(
+        fr: 0, fc: 0, tr: 1, tc: 0, isReveal: false, limit: 3,
+      ), true, reason: '第 4 次同形应禁止');
+    });
+
+    test('躲捉豁免：被捉方逃跑放行、长捉犯方复现被禁', () {
+      final b = _emptyBoard();
+      b.colorAssigned = true;
+      _put(b, 0, 0, ChessType.rook, ChessColor.red);
+      _put(b, 0, 1, ChessType.pawn, ChessColor.black); // 正被车捉、且吃不回车
+      // 黑方行棋：pawn 被红车攻击且无法反吃 → 躲捉着豁免，即便促成第 4 次同形也不禁
+      b.currentTurn = ChessColor.black;
+      b.makeMove(0, 1, 0, 2); // pawn 逃跑
+      final kEvade = b.positionKeyHistory.last;
+      b.undoMove(); // 回退后 currentTurn 恢复为黑
+      b.positionKeyHistory.addAll([kEvade, kEvade, kEvade]);
+      expect(b.isRepetitionForbidden(
+        fr: 0, fc: 1, tr: 0, tc: 2, isReveal: false, limit: 3,
+      ), false, reason: '被捉方躲捉着应豁免，变着压力不落被捉方');
+      // 红方行棋：车是捉方、自身未被任何子攻击 → 复现已见局面照常判禁
+      b.positionKeyHistory.clear();
+      b.currentTurn = ChessColor.red;
+      b.makeMove(0, 0, 1, 0); // 车下移空格（未被攻击，非躲捉）
+      final kChase = b.positionKeyHistory.last;
+      b.undoMove();
+      b.positionKeyHistory.addAll([kChase, kChase, kChase]);
+      expect(b.isRepetitionForbidden(
+        fr: 0, fc: 0, tr: 1, tc: 0, isReveal: false, limit: 3,
+      ), true, reason: '长捉犯方复现第 4 次同形应被禁，须变着');
+    });
+
+    test('掏空死锁：唯一可走之着被禁 → allMovesForbiddenByRepetition 为真且不再自动判和', () {
+      final b = _emptyBoard();
+      b.colorAssigned = true;
+      b.currentTurn = ChessColor.red;
+      _put(b, 0, 0, ChessType.rook, ChessColor.red);
+      _put(b, 3, 7, ChessType.king, ChessColor.black); // 远离，红车未被攻击→非躲捉
+      // 红车两个空目标 (0,1)/(1,0) 落定局面各预置在历史出现 1 次
+      b.makeMove(0, 0, 0, 1);
+      final kA = b.positionKeyHistory.last;
+      b.undoMove();
+      b.makeMove(0, 0, 1, 0);
+      final kB = b.positionKeyHistory.last;
+      b.undoMove();
+      b.positionKeyHistory.addAll([kA, kB]);
+      // limit=1（AI 口径）：两个目标着都会复现 → 全禁 → 掏空死锁
+      expect(b.hasAnyNonForbiddenMove(limit: 1), false);
+      expect(b.allMovesForbiddenByRepetition(limit: 1), true);
+      // 关键：重复本身不再触发棋盘层自动判和——是否终局交由对局页处理（人类求和 / 引擎不变作和）
+      expect(b.isGameOver(), false, reason: '重复禁走不应使棋盘直接判和');
+    });
+
+    test('limit=0（关闭）时一律不禁走、不判死锁', () {
+      final b = _emptyBoard();
+      b.colorAssigned = true;
+      b.currentTurn = ChessColor.red;
+      _put(b, 0, 0, ChessType.rook, ChessColor.red);
+      _put(b, 0, 1, ChessType.king, ChessColor.black);
+      _put(b, 3, 7, ChessType.king, ChessColor.black);
+      b.makeMove(0, 0, 1, 0);
+      final k = b.positionKeyHistory.last;
+      b.undoMove();
+      b.positionKeyHistory.addAll([k, k, k, k]);
+      expect(b.isRepetitionForbidden(
+        fr: 0, fc: 0, tr: 1, tc: 0, isReveal: false, limit: 0,
+      ), false);
+      expect(b.allMovesForbiddenByRepetition(limit: 0), false);
+    });
+
+    test('悔棋会同步回退局面签名历史', () {
+      final b = _emptyBoard();
+      b.colorAssigned = true;
+      b.currentTurn = ChessColor.red;
+      _put(b, 1, 1, ChessType.rook, ChessColor.red);
+      b.makeMove(1, 1, 1, 2);
+      expect(b.positionKeyHistory.length, 1);
+      b.undoMove();
+      expect(b.positionKeyHistory.length, 0);
+    });
+
+    test('AI 禁着探测：已见过的局面不会被 AI 主动复现（limit=1）', () {
+      final b = _emptyBoard();
+      b.colorAssigned = true;
+      b.currentTurn = ChessColor.red;
+      _put(b, 1, 1, ChessType.rook, ChessColor.red);
+      _put(b, 3, 7, ChessType.king, ChessColor.black);
+      // 先走一个循环让若干局面入历史
+      b.makeMove(1, 1, 1, 2); // K1：红车(1,2)、黑将(3,7)、黑方行棋
+      b.makeMove(3, 7, 3, 6); // K2：红车(1,2)、黑将(3,6)、红方行棋
+      // 红车 (1,2)->(1,1) 产生全新局面（黑将已在(3,6)），未被见过 → 不禁
+      expect(b.isRepetitionForbidden(
+        fr: 1, fc: 2, tr: 1, tc: 1, isReveal: false, limit: 1,
+      ), false);
+      b.makeMove(1, 2, 1, 1); // K3
+      b.makeMove(3, 6, 3, 7); // K4：回到初始布局（此前未入历史）
+      expect(b.positionKeyHistory.length, 4);
+      expect(b.positionKeyHistory.last, b.computePositionKey());
+      // 红车再走 (1,1)->(1,2)：与 K1 同形（已出现 1 次）→ limit=1 应判禁
+      expect(b.isRepetitionForbidden(
+        fr: 1, fc: 1, tr: 1, tc: 2, isReveal: false, limit: 1,
+      ), true);
+      // (1,1)->(2,1) 是全新局面 → 不禁
+      expect(b.isRepetitionForbidden(
+        fr: 1, fc: 1, tr: 2, tc: 1, isReveal: false, limit: 1,
+      ), false);
+    });
+
+    test('真实长捉循环：被捉方躲着豁免、长捉方复现被禁（非伪道 history）', () {
+      final b = _emptyBoard();
+      b.colorAssigned = true;
+      b.currentTurn = ChessColor.black; // 黑先（被捉方）
+      _put(b, 1, 1, ChessType.rook, ChessColor.red); // 长捉犯方
+      _put(b, 1, 2, ChessType.pawn, ChessColor.black); // 被捉方（兵吃不回车）
+      // 手完整跑一圈 4 拍循环 A→B→C→D→A，让若干局面先入历史
+      expect(b.makeMove(1, 2, 2, 2), true); // A→B：兵躲捉（被车(1,1)攻击）
+      expect(b.makeMove(1, 1, 2, 1), true); // B→C：车跟捉（红(2,1)顶住黑(2,2)）
+      expect(b.makeMove(2, 2, 1, 2), true); // C→D：兵躲回（被车(2,1)攻击）
+      expect(b.makeMove(2, 1, 1, 1), true); // D→A：车跟回，局面复现 A
+      expect(b.positionKeyHistory.length, 4);
+      expect(b.currentTurn, ChessColor.black);
+      // 第二圈：被捉方（兵）躲回旧形→豁免不禁（即便会促成第 2 次同形）
+      expect(b.isRepetitionForbidden(
+        fr: 1, fc: 2, tr: 2, tc: 2, isReveal: false, limit: 1,
+      ), false, reason: '被捉方躲捉应豁免，不应被逼变着');
+      // 走完兵这一步到 B，轮到红车跟捉——这着复现 C → 犯方应被禁
+      b.makeMove(1, 2, 2, 2);
+      expect(b.currentTurn, ChessColor.red);
+      expect(b.isRepetitionForbidden(
+        fr: 1, fc: 1, tr: 2, tc: 1, isReveal: false, limit: 1,
+      ), true, reason: '长捉犯方（车未被攻击）复现旧形应被禁，须变着');
+      // 但车尚有其他非禁着（如吃兵、走往新格）→ 未被掏空
+      expect(b.allMovesForbiddenByRepetition(limit: 1), false);
+    });
+  });
+
   group('AI 搜索', () {
     test('首翻（未定色）返回翻面动作', () {
       final b = BanqiBoard(random: Random(42));

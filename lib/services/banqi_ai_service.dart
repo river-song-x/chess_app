@@ -35,6 +35,15 @@ class BanqiAiSearchRequest {
   /// 被吃黑子快照
   final List<int> eatenBlackData;
 
+  /// 历史局面签名列表（供 Isolate 内还原后做长捉/重复禁走过滤）
+  final List<String> positionKeyHistory;
+
+  /// 棋盘层实际生效的重复禁走阈值（由调用方从设置项下行）
+  final int repeatLimit;
+
+  /// AI 侧重复禁走阈值（1 = 不复现任何已走局面；0 = 关闭）
+  final int aiRepeatLimit;
+
   BanqiAiSearchRequest({
     required this.gridData,
     required this.aiColorIndex,
@@ -43,15 +52,19 @@ class BanqiAiSearchRequest {
     required this.currentTurnIndex,
     required this.eatenRedData,
     required this.eatenBlackData,
+    required this.positionKeyHistory,
+    required this.repeatLimit,
+    required this.aiRepeatLimit,
   });
 }
 
-/// 从 BanqiBoard 构建请求
+/// 从 BanqiBoard 构建请求；[aiRepeatLimit] AI 侧重复禁走阈值，默认 1（不复现任何已走局面）
 BanqiAiSearchRequest buildBanqiAiRequest(
   BanqiBoard board,
   ChessColor aiColor,
-  BanqiAiDifficulty difficulty,
-) {
+  BanqiAiDifficulty difficulty, {
+  int aiRepeatLimit = 1,
+}) {
   final gridData = <int>[];
   for (int r = 0; r < BanqiBoard.kRows; r++) {
     for (int c = 0; c < BanqiBoard.kCols; c++) {
@@ -84,6 +97,9 @@ BanqiAiSearchRequest buildBanqiAiRequest(
     currentTurnIndex: board.currentTurn.index,
     eatenRedData: eatenRedData,
     eatenBlackData: eatenBlackData,
+    positionKeyHistory: List.of(board.positionKeyHistory),
+    repeatLimit: board.repeatLimit,
+    aiRepeatLimit: aiRepeatLimit,
   );
 }
 
@@ -132,6 +148,9 @@ BanqiBoard _restoreBoard(BanqiAiSearchRequest req) {
       revealed: true,
     ));
   }
+  // 还原局面签名历史与重复禁走阈值（供 AI 长捉/重复禁走过滤使用）
+  board.positionKeyHistory.addAll(req.positionKeyHistory);
+  board.repeatLimit = req.repeatLimit;
   return board;
 }
 
@@ -140,7 +159,12 @@ List<int>? _runBanqiAiSearch(BanqiAiSearchRequest req) {
   final board = _restoreBoard(req);
   final aiColor = ChessColor.values[req.aiColorIndex];
   final difficulty = BanqiAiDifficulty.values[req.difficultyIndex];
-  final result = BanqiAiEngine.getBestMove(board, aiColor, difficulty: difficulty);
+  final result = BanqiAiEngine.getBestMove(
+    board,
+    aiColor,
+    difficulty: difficulty,
+    repeatLimit: req.aiRepeatLimit,
+  );
   // 编码结果：[isReveal, fromR, fromC, toR, toC, score]
   return [
     result.action.isReveal ? 1 : 0,
@@ -153,12 +177,19 @@ List<int>? _runBanqiAiSearch(BanqiAiSearchRequest req) {
 }
 
 /// 异步计算翻棋 AI 走法（对外主入口）
+/// [aiRepeatLimit] AI 侧重复禁走阈值，默认 1（不复现任何已走局面，防长捉刷重复）
 Future<BanqiAiAction?> thinkBanqiAiMove(
   BanqiBoard board,
   ChessColor aiColor, {
   BanqiAiDifficulty difficulty = BanqiAiDifficulty.medium,
+  int aiRepeatLimit = 1,
 }) async {
-  final req = buildBanqiAiRequest(board, aiColor, difficulty);
+  final req = buildBanqiAiRequest(
+    board,
+    aiColor,
+    difficulty,
+    aiRepeatLimit: aiRepeatLimit,
+  );
   final (_, _, timeMs) = banqiAiParams(difficulty);
 
   List<int>? raw;
@@ -178,6 +209,7 @@ Future<BanqiAiAction?> thinkBanqiAiMove(
       board,
       aiColor,
       difficulty: BanqiAiDifficulty.easy,
+      repeatLimit: aiRepeatLimit,
     );
     return fallbackResult.action;
   }

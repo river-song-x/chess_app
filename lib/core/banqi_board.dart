@@ -161,6 +161,18 @@ class BanqiBoard {
   /// 翻面也算"动作进展"，因此此阈值仅在"全部子已翻明 + 双方互吃无果"时才会触发
   static const int kDrawStalematePlies = 80;
 
+  /// 历史局面签名列表：每个动作执行完毕后记录一次当前局面 key（用于长捉/重复禁走）
+  final List<String> positionKeyHistory = [];
+
+  /// 重复禁走默认阈值：某局面（含行棋方）在历史中已出现 [repeatLimit] 次后，
+  /// 再有一着会促成第 [repeatLimit]+1 次同形即判为该着禁走——与标准象棋同口径，
+  /// 逼迫造成重复的一方（多为长捉犯方）变着，而非中途自动判和
+  static const int kBanqiRepeatLimitDefault = 3;
+
+  /// 实际生效的重复禁走阈值（由 pages/services 层从 AppSettings 下行，默认 [kBanqiRepeatLimitDefault]）；
+  /// 0 = 关闭重复禁走
+  int repeatLimit = kBanqiRepeatLimitDefault;
+
   /// 构造并立即初始化
   BanqiBoard({Random? random}) {
     initBoard(random: random);
@@ -204,6 +216,7 @@ class BanqiBoard {
     currentTurn = ChessColor.red;
     colorAssigned = false;
     pliesSinceLastCapture = 0;
+    positionKeyHistory.clear();
 
     // 标准象棋 16 子清单（不含帅/将额外副本，king 各 1 颗）
     const pieceTypes = <ChessType>[
@@ -378,6 +391,7 @@ class BanqiBoard {
     );
     lastMove = history.last;
     _switchTurn(); // 翻面算一步，交棒给对手
+    _recordPosition();
     return true;
   }
 
@@ -481,6 +495,7 @@ class BanqiBoard {
     }
 
     _switchTurn();
+    _recordPosition();
     return true;
   }
 
@@ -543,6 +558,7 @@ class BanqiBoard {
     }
 
     lastMove = history.isNotEmpty ? history.last : null;
+    if (positionKeyHistory.isNotEmpty) positionKeyHistory.removeLast();
     return true;
   }
 
@@ -608,6 +624,8 @@ class BanqiBoard {
     if (colorAssigned && !hasAnyLegalMove()) return true;
     // 长时间无吃子僵持判和
     if (pliesSinceLastCapture >= kDrawStalematePlies) return true;
+    // 注：同一局面重复不再中途自动判和，改由上层按「重复禁走」过滤可走之着，
+    //     只有走到无任何非禁着可走（掏空）时才收口作和（见 allMovesForbiddenByRepetition）
     return false;
   }
 
@@ -639,6 +657,136 @@ class BanqiBoard {
     if (!hasAnyLegalMove()) return '无路可走';
     if (pliesSinceLastCapture >= kDrawStalematePlies) return '长期无吃子，判和';
     return '游戏结束';
+  }
+
+  // ─── 局面签名与重复检测 ───
+
+  /// 计算当前局面的唯一签名字符串。
+  /// 编码方式：每格 1 个 char（空格='0'，有子=(type.index+1)*4+color.index*2+revealed+1 映射为 ASCII），
+  /// 末尾追加 'R'/'B' 表示当前行棋方。
+  String computePositionKey() {
+    final sb = StringBuffer();
+    for (int r = 0; r < kRows; r++) {
+      for (int c = 0; c < kCols; c++) {
+        final p = grid[r][c];
+        if (p == null) {
+          sb.writeCharCode(48); // '0' = 空格
+        } else {
+          final v = (p.type.index + 1) * 4 + p.color.index * 2 +
+              (p.revealed ? 1 : 0) + 1;
+          sb.writeCharCode(v + 48);
+        }
+      }
+    }
+    sb.write(currentTurn == ChessColor.red ? 'R' : 'B');
+    return sb.toString();
+  }
+
+  /// 记录当前局面签名到历史（每个动作执行完毕后调用）
+  void _recordPosition() {
+    positionKeyHistory.add(computePositionKey());
+  }
+
+  /// 判断行棋方走这一着（走/吃或翻面）是否为「重复禁着」：
+  /// 模拟落子后得到目标局面 key，若该 key 在本步之前已在历史中出现 [limit] 次
+  /// （即再走即促成第 [limit]+1 次同形）则返回 true（禁止）。
+  /// [limit] <= 0 或历史为空时一律不禁。与标准象棋 ChessAI.isMoveBanned 同口径。
+  /// 注意：本方法会临时修改棋盘再撤销，不应处于搜索递归内部。
+  bool isRepetitionForbidden({
+    required int fr,
+    required int fc,
+    required int tr,
+    required int tc,
+    required bool isReveal,
+    int limit = 1,
+  }) {
+    if (limit <= 0 || positionKeyHistory.isEmpty) return false;
+    // 躲捉豁免（与标准象棋 ChessAI._isChaseEvasion 同口径）：被捉方移动那颗
+    // 正遭对方攻击、且反吃不了攻击者的明子属允许着法，一律不禁——否则纯局面
+    // 重复计数对捉方/被捉方对称，会把该变着的板子错打到被捉方头上。豁免后
+    // 变着压力只落在长捉犯方。翻面(isReveal)不改已翻面数、天然不复现旧形，无需豁免。
+    if (!isReveal && _isChaseEvasion(fr, fc)) return false;
+    // 模拟执行（makeMove/revealPiece 会把新 key 记入历史末尾）
+    final ok = isReveal
+        ? revealPiece(fr, fc)
+        : makeMove(fr, fc, tr, tc);
+    if (!ok) return false; // 非法动作不参与禁走判定
+    final key = positionKeyHistory.last;
+    int count = 0;
+    for (final k in positionKeyHistory) {
+      if (k == key) count++;
+    }
+    // 撤销（同步回退刚记入的 key）
+    undoMove();
+    // count 含本步新落的一次，之前已出现 count-1 次；>= limit 即促第 limit+1 次同形 → 禁
+    return count - 1 >= limit;
+  }
+
+  /// 是否「躲捉」：行棋方正要移动的 (fr,fc) 明子当前正被对方至少一颗明子攻击，
+  /// 且它无法反吃任一攻击它的子（若能吃回则为互捉/对咬，不豁免）。
+  /// 与标准象棋不同点：翻棋无将军概念，王(将)对他子的吃子威胁同样是「捉」，
+  /// 故攻击者不排除 king。仅在移动**当前**局面判定，不模拟落子。
+  bool _isChaseEvasion(int fr, int fc) {
+    if (!_inBounds(fr, fc)) return false;
+    final piece = grid[fr][fc];
+    if (piece == null || !piece.revealed) return false;
+    final opp = piece.color == ChessColor.red
+        ? ChessColor.black
+        : ChessColor.red;
+    final attackers = <Point<int>>[];
+    for (final d in _directions) {
+      final ar = fr + d[0], ac = fc + d[1];
+      if (!_inBounds(ar, ac)) continue;
+      final a = grid[ar][ac];
+      if (a == null || !a.revealed || a.color != opp) continue;
+      if (banqiCanCapture(a.type, piece.type)) attackers.add(Point(ar, ac));
+    }
+    if (attackers.isEmpty) return false; // 未被攻击，非躲捉
+    // 被移动的子能吃掉任一攻击它的子 → 互捉/对咬，不算单方被捉，不豁免
+    final myTargets = _moveTargets(fr, fc).toSet();
+    for (final atk in attackers) {
+      if (myTargets.contains(atk)) return false;
+    }
+    return true;
+  }
+
+  /// 当前行棋方是否至少有一个「非重复禁着」的合法动作（走/吃/翻面）。
+  /// [limit] <= 0 时退化为 [hasAnyLegalMove]（不禁走）。
+  bool hasAnyNonForbiddenMove({required int limit}) {
+    if (limit <= 0) return hasAnyLegalMove();
+    // 1. 翻面：任一暗子翻了不会促成重复 → 有可走
+    for (int r = 0; r < kRows; r++) {
+      for (int c = 0; c < kCols; c++) {
+        if (!canReveal(r, c)) continue;
+        if (!isRepetitionForbidden(
+            fr: r, fc: c, tr: r, tc: c, isReveal: true, limit: limit)) {
+          return true;
+        }
+      }
+    }
+    // 2. 走子/吃子：当前行棋方任一明子有非禁目标
+    for (int r = 0; r < kRows; r++) {
+      for (int c = 0; c < kCols; c++) {
+        final p = grid[r][c];
+        if (p == null || !p.revealed || p.color != currentTurn) continue;
+        for (final t in _moveTargets(r, c)) {
+          if (!isRepetitionForbidden(
+              fr: r, fc: c, tr: t.x, tc: t.y, isReveal: false, limit: limit)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /// 是否「重复掏空死锁」：已定色、行棋方盘面上有可走之着，但每一着都会促成超限同形而被禁。
+  /// 这就是“没有其他走法”的状态：本地人类只能点求和，引擎无子可动则自动不变作和。
+  /// 注：物理无路可走（包括无暗子可翻）属判负，不走本口径。
+  bool allMovesForbiddenByRepetition({required int limit}) {
+    if (!colorAssigned || limit <= 0) return false;
+    if (!hasAnyLegalMove()) return false; // 真物理无子可动 = 判负，非本口径
+    return !hasAnyNonForbiddenMove(limit: limit);
   }
 
   // ─── 快照（用于存档/回放预留，本次先不接入 GameRecordService） ───

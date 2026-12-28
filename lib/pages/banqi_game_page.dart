@@ -1,7 +1,7 @@
 // 翻棋（Banqi）对战页面
 // 支持人人对战、人机对战（多难度）与局域网联机对战（Host 生成布局下发，两端同盘）
 // 暂不接入棋钟 / 沙盘 / 复盘 / 历史记录
-// 联机 v1：仅走子·翻面同步 + 认输 + 回房间再战（悔棋/求和留后续）
+// 联机：走子·翻面同步 + 认输 + 求和协商 + 回房间再战（悔棋留后续）
 
 import 'dart:math';
 
@@ -12,6 +12,7 @@ import '../core/banqi_board.dart';
 import '../core/chess_model.dart';
 import '../services/banqi_ai_service.dart';
 import '../services/lan_server_service.dart';
+import '../services/settings_service.dart';
 import '../services/sound_service.dart';
 import '../widgets/banqi_board_widget.dart';
 import '../widgets/chess_piece_widget.dart';
@@ -51,6 +52,12 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
   bool _isGameOver = false;
   bool _isAiThinking = false;
 
+  /// 当前行棋方（本地人类）已无「重复外的可走之着」，只能求和（掏空死锁）
+  bool _stuckByRepetition = false;
+
+  /// 联机：本机已发出求和、等待对手回应
+  bool _drawOfferSent = false;
+
   /// 实际 AI 阵营：初始取 widget.aiColor，首次翻面定色后按翻出颜色重算。
   /// （翻棋规则：翻出黑子 → 翻棋者执黑，对手执红先走 → AI 变为红方）
   ChessColor? _actualAiColor;
@@ -76,18 +83,33 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
       _board = BanqiBoard.fromSnapshot(
         widget.onlineLayout ?? BanqiBoard().encodeSnapshot(),
       );
+      _applyRepeatLimit();
       _isHost = _serverSvc.isConnected; // 与 game_page 同源判定角色
       _actualAiColor = null; // 联机无 AI
       WidgetsBinding.instance.addPostFrameCallback((_) => _setupOnlineListeners());
       return;
     }
     _board = BanqiBoard();
+    _applyRepeatLimit();
     _actualAiColor = widget.aiColor;
     // AI 先手时自动走第一步
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _triggerAiMoveIfNeeded();
     });
   }
+
+  /// 重复禁走阈值：与标准局共用设置项「重复禁走规则」（红黑一致）。
+  /// 造成超限同形的那一步直接禁走（逼迫长捉方变着），掏空时才收口；
+  /// 关闭（0）时不禁走，仅保留原有的无吃子步数判和兜底
+  void _applyRepeatLimit() {
+    _board.repeatLimit = _humanRepeatLimit;
+  }
+
+  /// 人类/联机的重复禁走阈值（来自设置项，0=关闭）
+  int get _humanRepeatLimit => AppSettings.instance.perpetualCheckLimit;
+
+  /// AI 侧专用阈值（较人类更严，不复现任何已走局面）
+  static const int _aiRepeatLimit = 1;
 
   /// 联机：注册网络回调，接管 lobby 遗留回调（防重连打到已销毁 State 崩溃）
   void _setupOnlineListeners() {
@@ -221,7 +243,7 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
           piece.color == _board.currentTurn) {
         setState(() {
           _selected = cell;
-          _legalMoves = _board.getLegalMoves(r, c);
+          _legalMoves = _legalMovesFor(r, c);
         });
         return;
       }
@@ -235,6 +257,10 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
 
     // 5. 点击暗子 → 翻面（动作即结束本步）
     if (piece != null && !piece.revealed) {
+      if (_isForbiddenReveal(r, c)) {
+        _showBanqiSnack('重复同形已被规则禁止，请变着');
+        return;
+      }
       final ok = _board.revealPiece(r, c);
       if (!ok) return;
       // 首次定色：翻出的颜色决定玩家阵营，AI 阵营随之确定
@@ -259,7 +285,7 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
         piece.color == _board.currentTurn) {
       setState(() {
         _selected = cell;
-        _legalMoves = _board.getLegalMoves(r, c);
+        _legalMoves = _legalMovesFor(r, c);
       });
       return;
     }
@@ -289,6 +315,7 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
       _selected = null;
       _legalMoves = const [];
       _isGameOver = false;
+      _stuckByRepetition = false;
     });
     // 悔棋后若轮到 AI（后手悔回初始态、或“先手”悔到奇数步后需 AI 重走）
     // 同步尝试 + postFrame 保底，确保 AI 一定触发
@@ -300,11 +327,12 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
 
   void _reset() {
     setState(() {
-      _board = BanqiBoard();
+      _board = BanqiBoard()..repeatLimit = _humanRepeatLimit;
       _selected = null;
       _legalMoves = const [];
       _isGameOver = false;
       _isAiThinking = false;
+      _stuckByRepetition = false;
       _actualAiColor = widget.aiColor;
     });
     // AI 先手时自动走第一步
@@ -314,14 +342,176 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
   }
 
   void _checkGameOver() {
-    if (!_board.isGameOver()) return;
-    final winner = _board.getWinner();
-    final reason = _board.getGameEndReason();
-    setState(() => _isGameOver = true);
+    if (_board.isGameOver()) {
+      final winner = _board.getWinner();
+      final reason = _board.getGameEndReason();
+      setState(() => _isGameOver = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _showResultDialog(winner, reason);
+      });
+      return;
+    }
+    // 棋盘未因吃光/无路/僵持终局 → 再查是否被重复禁着掏空
+    _checkRepetitionDeadlock();
+  }
+
+  // ─── 重复禁走 / 求和 ───
+
+  /// 选中 (r,c) 后过滤掉会造成超限同形的禁着，仅保留可走的非禁目标
+  List<Point<int>> _legalMovesFor(int r, int c) {
+    final raw = _board.getLegalMoves(r, c);
+    final limit = _humanRepeatLimit;
+    if (limit <= 0 || !_board.colorAssigned) return raw;
+    return raw
+        .where((t) => !_board.isRepetitionForbidden(
+              fr: r,
+              fc: c,
+              tr: t.x,
+              tc: t.y,
+              isReveal: false,
+              limit: limit,
+            ))
+        .toList();
+  }
+
+  /// 翻面这着是否为重复禁着（限人类本地/联机；未定色或规则关闭时一律不禁）
+  bool _isForbiddenReveal(int r, int c) {
+    final limit = _humanRepeatLimit;
+    if (limit <= 0 || !_board.colorAssigned) return false;
+    return _board.isRepetitionForbidden(
+      fr: r, fc: c, tr: r, tc: c, isReveal: true, limit: limit,
+    );
+  }
+
+  /// 重复禁着掏空后的收口：行棋方盘面有子可走但全为禁着。
+  /// - 引擎行棋方（人机）/联机：无人工按钮→直接「不变作和」；
+  /// - 本地人类行棋方（人人/人机你方）：不强制终局，置位提示并引导点「求和」。
+  void _checkRepetitionDeadlock() {
+    if (_isGameOver || !_board.colorAssigned) return;
+    final mover = _board.currentTurn;
+    final aiTurn =
+        _isAiMode && !widget.isOnline && mover == _actualAiColor;
+    final limit = aiTurn ? _aiRepeatLimit : _humanRepeatLimit;
+    if (!_board.allMovesForbiddenByRepetition(limit: limit)) {
+      if (_stuckByRepetition) setState(() => _stuckByRepetition = false);
+      return;
+    }
+    if (aiTurn || widget.isOnline) {
+      _concludeDraw('重复局面无子可动（长捉不变着），判和');
+    } else {
+      setState(() => _stuckByRepetition = true);
+      _clearSelection();
+    }
+  }
+
+  /// 以和棋结束本局（winner=null）
+  void _concludeDraw(String reason) {
+    if (_isGameOver) return;
+    setState(() {
+      _isGameOver = true;
+      _stuckByRepetition = false;
+      _drawOfferSent = false;
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _showResultDialog(winner, reason);
+      _showResultDialog(null, reason);
     });
+  }
+
+  /// 本地（人人/人机）求和：确认后直接作和
+  void _offerDrawLocal() {
+    if (_isGameOver || _isAiThinking) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('求和'),
+        content: Text(_stuckByRepetition
+            ? '当前已无重复外的可走之着，确认作和？'
+            : '确定与对手和棋？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _concludeDraw('双方同意和棋');
+            },
+            child: const Text('和棋'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 联机：主动发请求和
+  void _offerDrawOnline() {
+    if (_isGameOver || _disconnected || _drawOfferSent) return;
+    if (_isHost) {
+      _serverSvc.sendDrawOffer();
+    } else {
+      _clientSvc.sendDrawOffer();
+    }
+    setState(() => _drawOfferSent = true);
+    _showBanqiSnack('已发送求和，等待对手回应…');
+  }
+
+  /// 收到对手求和：弹窗确认接受/拒绝
+  void _onOpponentDrawOffer() {
+    if (_isGameOver) return;
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('对手请求和棋'),
+        content: const Text('是否接受和棋？'),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              if (_isHost) {
+                _serverSvc.sendDrawReject();
+              } else {
+                _clientSvc.sendDrawReject();
+              }
+              _showBanqiSnack('你拒绝了和棋');
+            },
+            child: const Text('拒绝'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              if (_isHost) {
+                _serverSvc.sendDrawAccept();
+              } else {
+                _clientSvc.sendDrawAccept();
+              }
+              _concludeDraw('双方同意和棋');
+            },
+            child: const Text('接受'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _onDrawAccepted() {
+    setState(() => _drawOfferSent = false);
+    _concludeDraw('对手接受和棋');
+  }
+
+  void _onDrawRejected() {
+    if (!mounted) return;
+    setState(() => _drawOfferSent = false);
+    _showBanqiSnack('对手拒绝了和棋');
+  }
+
+  void _showBanqiSnack(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(text), duration: const Duration(seconds: 2)),
+    );
   }
 
   // ─── 联机：动作同步 ───
@@ -341,7 +531,7 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
     }
   }
 
-  /// 收到对手消息：走子/翻面 + 认输（联机 v1 不含悔棋/求和）
+  /// 收到对手消息：走子/翻面 + 认输 + 求和协商
   void _onOnlineMessage(LanMessage msg) {
     if (!mounted) return;
     switch (msg.type) {
@@ -350,6 +540,15 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
         break;
       case LanMsgType.resign:
         _onOpponentResign();
+        break;
+      case LanMsgType.drawOffer:
+        _onOpponentDrawOffer();
+        break;
+      case LanMsgType.drawAccept:
+        _onDrawAccepted();
+        break;
+      case LanMsgType.drawReject:
+        _onDrawRejected();
         break;
       default:
         break; // 其余类型翻棋局忽略
@@ -462,6 +661,7 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
       _board,
       aiColor,
       difficulty: widget.difficulty,
+      aiRepeatLimit: _aiRepeatLimit,
     );
 
     if (!mounted) return;
@@ -605,10 +805,14 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
       // 联机：按回合归属提示“轮到你 / 等待对手”（断线优先显示）
       if (_disconnected) {
         text = '对手已断线，等待重连…';
+      } else if (_drawOfferSent) {
+        text = '已发送求和，等待对手回应…';
       } else if (!assigned) {
         text = _isP1
             ? '你先翻定色（翻到哪色即执哪色）'
             : '等待对手先翻定色…';
+      } else if (_stuckByRepetition) {
+        text = '已无重复外的可走之着，请点「求和」';
       } else {
         text = _isMyTurnOnline ? '轮到你行动' : '等待对手行动…';
       }
@@ -619,6 +823,8 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
           : '请翻棋定色 · 先翻定阵营（翻到哪色即执哪色）';
     } else if (isAiTurnNow) {
       text = 'AI 思考中…';
+    } else if (_stuckByRepetition) {
+      text = '已无重复外的可走之着，请点「求和」';
     } else {
       final who = turnColor == ChessColor.red ? '红方' : '黑方';
       final suffix = (_isAiMode && turnColor == _actualAiColor) ? '（AI）' : '';
@@ -817,13 +1023,25 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
   }
 
   Widget _buildActionBar() {
-    // 联机 v1：无悔棋/重开，仅保留认输（终局后由弹窗走回房间再战）
+    // 联机：求和（需对手确认）+ 认输（无悔棋/重开）
     if (widget.isOnline) {
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
+            OutlinedButton.icon(
+              onPressed: (_isGameOver || _disconnected || _drawOfferSent)
+                  ? null
+                  : _offerDrawOnline,
+              icon: const Icon(Icons.handshake_outlined),
+              label: const Text('求和'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.brown.shade800,
+                side: BorderSide(color: Colors.brown.shade400),
+              ),
+            ),
+            const SizedBox(width: 16),
             OutlinedButton.icon(
               onPressed: (_isGameOver || _disconnected) ? null : _resignOnline,
               icon: const Icon(Icons.flag),
@@ -838,6 +1056,7 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
       );
     }
     final canUndo = _board.history.isNotEmpty && !_isAiThinking;
+    final canDraw = !_isGameOver && !_isAiThinking;
     final canReset = !_isAiThinking;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -851,6 +1070,18 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
             style: OutlinedButton.styleFrom(
               foregroundColor: Colors.brown.shade800,
               side: BorderSide(color: Colors.brown.shade400),
+            ),
+          ),
+          // 被重复禁着掏空时高亮求和（此时它几乎是唯一可做的事）
+          FilledButton.tonalIcon(
+            onPressed: canDraw ? _offerDrawLocal : null,
+            icon: const Icon(Icons.handshake_outlined),
+            label: const Text('求和'),
+            style: FilledButton.styleFrom(
+              backgroundColor: _stuckByRepetition
+                  ? Colors.brown.shade200
+                  : Colors.brown.shade50,
+              foregroundColor: Colors.brown.shade900,
             ),
           ),
           ElevatedButton.icon(
