@@ -11,6 +11,7 @@ import 'banqi_game_page.dart';
 import 'endgame_page.dart';
 import 'game_page.dart';
 import 'history_page.dart';
+import 'lobby_page.dart';
 import 'position_setup_page.dart';
 import 'settings_page.dart';
 
@@ -387,6 +388,16 @@ class GameModePage extends StatelessWidget {
           color: Colors.deepOrange.shade700,
           onPressed: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (context) => const PositionSetupPage()),
+          ),
+        ),
+      ],
+      [
+        _HomeButton(
+          icon: Icons.wifi,
+          label: '局域网对战',
+          color: Colors.blue.shade700,
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (context) => const LobbyPage()),
           ),
         ),
       ],

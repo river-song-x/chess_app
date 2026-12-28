@@ -6,6 +6,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/backup_service.dart';
@@ -234,6 +235,8 @@ class SettingsPage extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 4),
+                    const _AppVersionText(),
+                    const SizedBox(height: 4),
                     // 整行可点：蓝色下划线 + 外链图标提示可点击打开
                     InkWell(
                       onTap: () => _openRepo(context),
@@ -365,6 +368,51 @@ class SettingsPage extends StatelessWidget {
               : '恢复完成（$n 项），进度/历史/设置已更新',
         ),
       ),
+    );
+  }
+}
+
+/// 应用版本号：用 package_info_plus 从平台自动读取（与 pubspec 版本同步，免手动维护常量）。
+/// 独立 StatefulWidget，仅 initState 拉取一次；读取失败（如单测环境无插件、Web 构建信息
+/// 缺失）时静默隐藏，不影响「关于我的」卡片其余内容。
+class _AppVersionText extends StatefulWidget {
+  const _AppVersionText();
+
+  @override
+  State<_AppVersionText> createState() => _AppVersionTextState();
+}
+
+class _AppVersionTextState extends State<_AppVersionText> {
+  String? _version;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (!mounted) return;
+      setState(() => _version = info.version);
+    } catch (_) {
+      // 平台通道不可用：保持隐藏，不报错
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final v = _version;
+    if (v == null) return const SizedBox.shrink();
+    return Row(
+      children: [
+        const Text('版本：', style: TextStyle(fontSize: 14)),
+        Text(
+          v,
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        ),
+      ],
     );
   }
 }

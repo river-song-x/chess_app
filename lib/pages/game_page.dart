@@ -16,6 +16,7 @@ import '../core/mate_pattern.dart';
 import '../services/ai_engine_service.dart';
 import '../services/endgame_service.dart';
 import '../services/game_record_service.dart';
+import '../services/lan_server_service.dart';
 import '../services/settings_service.dart';
 import '../services/sound_service.dart';
 import '../widgets/ai_log_sheet.dart';
@@ -23,6 +24,7 @@ import '../widgets/analysis_dialog.dart';
 import '../widgets/board_metrics.dart';
 import '../widgets/chess_board_widget.dart';
 import '../widgets/eval_bar.dart';
+import 'lobby_page.dart';
 import 'replay_page.dart';
 
 /// 残局正解线一步完整台阶：该决策点选项集、玩家正解着、对手棋谱应着
@@ -55,8 +57,16 @@ class ChessGamePage extends StatefulWidget {
   final ChessColor humanColor; // 人机对战玩家执子颜色（红=先手，黑=后手）
   final GameRecord? resumeRecord; // 存档续局记录（null = 新开一局）
   final EndgamePuzzle? endgame; // 残局题（非 null = 残局挑战模式，忽略其余对战参数）
-  final String endgameCollectionId; // 残局题所属分类 id（通关进度落库与“下一题”的命名空间）
+  final String endgameCollectionId; // 残局题所属分类 id（通关进度落库与"下一题"的命名空间）
   final String? startFen; // 自摆局面起点 FEN（非 null = 演练模式，行方取 FEN 末段）
+  final bool isOnline; // 是否为局域网联机对战模式
+  final List<int>? onlineLayout; // 联机暗棋：Host 生成、gameStart 下发的编码布局快照，
+  // 两端从同一盘起局；null = 常规初始化（标准棋/非联机）
+  // 联机棋钟配置（Host 下发为权威，两端据此一致初始化；非联机取本机设置）：
+  final bool onlineMatchOn; // 联机是否启用对战时长
+  final bool onlineStepOn; // 联机是否启用单步时限
+  final int onlineMatchMinutes; // 联机单边总时长（分钟）
+  final int onlineStepSeconds; // 联机单步时限（秒）
 
   const ChessGamePage({
     super.key,
@@ -68,6 +78,12 @@ class ChessGamePage extends StatefulWidget {
     this.endgame,
     this.endgameCollectionId = '',
     this.startFen,
+    this.isOnline = false,
+    this.onlineLayout,
+    this.onlineMatchOn = false,
+    this.onlineStepOn = false,
+    this.onlineMatchMinutes = 10,
+    this.onlineStepSeconds = 30,
   });
 
   @override
@@ -90,9 +106,19 @@ class _ChessGamePageState extends State<ChessGamePage> {
   Move? _hintMove; // 支招高亮（推荐走法起/终点），棋盘一变即清零
   bool _isHintThinking = false; // 支招搜索进行中（按钮转圈与防重复触发）
 
-  /// 本局刚写入历史对局的记录（终局时缓存，供“复盘→在棋盘上复盘”
+  /// 本局刚写入历史对局的记录（终局时缓存，供"复盘→在棋盘上复盘"
   /// 跳转回放页作为数据源；与历史页打开同一局完全同源）
   GameRecord? _lastRecord;
+  
+  // —— 联机模式状态（仅 widget.isOnline == true 时生效） ——
+  bool _isHost = true; // 本机是否为 Host（发起方）
+  bool _waitingOpponentMove = false; // 等待对手落子（禁用棋盘交互）
+  bool _undoRequested = false; // 已发出悔棋请求，等待对手回复
+  bool _opponentUndoPending = false; // 对手请求悔棋，等待本机确认
+  bool _disconnected = false; // 对手已断线
+  bool _backToLobby = false; // 终局后回房间再战：dispose 时保留长连接
+  LanServerService get _serverSvc => LanServerService.instance;
+  LanClientService get _clientSvc => LanClientService.instance;
 
   // —— 棋钟（仅人人对战、非残局时生效；开关与时长在开局瞬间从设置定格，
   // 局中不随设置页变动）。两套独立限时：对战时长（单边总时长池）与
@@ -132,10 +158,13 @@ class _ChessGamePageState extends State<ChessGamePage> {
       _humanColor == ChessColor.red ? ChessColor.black : ChessColor.red;
 
   /// 是否 180° 翻转棋盘视角：常规玩法仅人机且玩家执黑时翻转；
-  /// 残局按玩家实际执子色自适应（黑先题翻转，让自己的子始终在下方）
+  /// 残局按玩家实际执子色自适应（黑先题翻转，让自己的子始终在下方）；
+  /// 联机模式玩家执黑时翻转
   bool get _flipped =>
       _isEndgame
       ? _egPlayerColor == ChessColor.black
+      : widget.isOnline
+      ? widget.humanColor == ChessColor.black
       : !widget.isPvP && widget.humanColor == ChessColor.black;
 
   // —— 残局挑战模式状态（仅 widget.endgame != null 时生效）——
@@ -212,12 +241,27 @@ class _ChessGamePageState extends State<ChessGamePage> {
       _resumeFromRecord(resume);
       return;
     }
-    _board = ChessBoard(mode: widget.gameMode);
+    if (widget.onlineLayout != null) {
+      // 联机暗棋：双方从 Host 下发的同一布局快照起局（本地重随机会导致两边错盘）。
+      // fromSnapshot 空历史/空键基线即开局态，与 initBoard 语义等价
+      _board = ChessBoard.fromSnapshot(
+        mode: widget.gameMode,
+        pieceData: widget.onlineLayout!,
+        recentMoveData: const [-1, -1, -1, -1, -1, -1, -1, -1],
+        positionKeys: const [],
+      );
+    } else {
+      _board = ChessBoard(mode: widget.gameMode);
+    }
     // 固化开局盘面：暗棋布局随机，回放必须从真实起点重建（重开时在
     // _resetGame 里重新捕获）
     _initialPieceData = _board.encodePieceSnapshot();
     _initClock();
     _maybeTriggerAiOpening();
+    // 联机模式：注册网络回调
+    if (widget.isOnline) {
+      _setupOnlineListeners();
+    }
   }
 
   /// 存档续局：fromSnapshot 复原起点后逐步 makeMove 重建全程
@@ -301,14 +345,35 @@ class _ChessGamePageState extends State<ChessGamePage> {
   void _initClock({int? redSec, int? blackSec}) {
     // 棋钟只服务真实人人对战：残局、自摆演练局、人机局全程不计
     final clockEligible = widget.isPvP && !_isEndgame && !_isCustom;
-    _matchOn = clockEligible && AppSettings.instance.matchClockEnabled;
-    _stepOn = clockEligible && AppSettings.instance.stepClockEnabled;
+    // 联机：棋钟开关与时长以 Host 下发为准（保证两端要么都有钟、要么都无，
+    // 超时判负也对称），不取本机 AppSettings；非联机仍取本机设置
+    final matchOn =
+        clockEligible &&
+        (widget.isOnline
+            ? widget.onlineMatchOn
+            : AppSettings.instance.matchClockEnabled);
+    final stepOn =
+        clockEligible &&
+        (widget.isOnline
+            ? widget.onlineStepOn
+            : AppSettings.instance.stepClockEnabled);
+    final fullMs =
+        (widget.isOnline
+                ? widget.onlineMatchMinutes
+                : AppSettings.instance.matchMinutes) *
+        60 *
+        1000;
+    _matchOn = matchOn;
+    _stepOn = stepOn;
     if (!_clockOn) {
       _stopClock();
       return;
     }
-    final fullMs = AppSettings.instance.matchMinutes * 60 * 1000;
-    _stepLimitMs = AppSettings.instance.stepSeconds * 1000;
+    _stepLimitMs =
+        (widget.isOnline
+                ? widget.onlineStepSeconds
+                : AppSettings.instance.stepSeconds) *
+        1000;
     _matchRemMsRed = redSec != null ? redSec * 1000 : fullMs;
     _matchRemMsBlack = blackSec != null ? blackSec * 1000 : fullMs;
     _stepRemMs = _stepLimitMs;
@@ -571,6 +636,14 @@ class _ChessGamePageState extends State<ChessGamePage> {
   @override
   void dispose() {
     _stopClock();
+    // 联机模式：清理网络回调并彻底关闭房间/连接，
+    // 避免退出对局后单例残留旧 socket 影响下一局；
+    // 回房间再战（_backToLobby）时保留连接，交由 lobby_page 接管
+    if (widget.isOnline && !_backToLobby) {
+      _teardownOnlineListeners();
+      _serverSvc.stop();
+      _clientSvc.disconnect();
+    }
     // 不销毁 SoundService 静态播放器：页面异步销毁可能晚于新一局 initState，
     // 销毁后 _initialized 仍为 true 不会重建，导致新一局音效永久失效
     super.dispose();
@@ -784,12 +857,25 @@ class _ChessGamePageState extends State<ChessGamePage> {
           ElevatedButton(
             onPressed: () {
               Navigator.of(context).pop();
-              _resetGame();
+              if (widget.isOnline) {
+                _backToLobbyAndRematch();
+              } else {
+                _resetGame();
+              }
             },
-            child: const Text('再来一局'),
+            child: Text(widget.isOnline ? '回房间再战' : '再来一局'),
           ),
         ],
       ),
+    );
+  }
+
+  /// 联机终局后回房间：保留 WebSocket 长连接，用 LobbyPage 替换本页，
+  /// 双方在房间内重新准备后开新局（dispose 依 _backToLobby 标志跳过拆连接）
+  void _backToLobbyAndRematch() {
+    _backToLobby = true;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const LobbyPage()),
     );
   }
 
@@ -851,9 +937,13 @@ class _ChessGamePageState extends State<ChessGamePage> {
           ElevatedButton(
             onPressed: () {
               Navigator.of(context).pop();
-              _resetGame();
+              if (widget.isOnline) {
+                _backToLobbyAndRematch();
+              } else {
+                _resetGame();
+              }
             },
-            child: const Text('再来一局'),
+            child: Text(widget.isOnline ? '回房间再战' : '再来一局'),
           ),
         ],
       ),
@@ -902,6 +992,17 @@ class _ChessGamePageState extends State<ChessGamePage> {
   /// 复用胜负结算窗写历史记录；残局口径：认输=挑战失败，不写对局记录
   Future<void> _resign() async {
     if (_isGameOver) return;
+    // 联机模式：直接发认输消息
+    if (widget.isOnline) {
+      _sendOnlineResign();
+      final loser = widget.humanColor;
+      final loserName = loser == ChessColor.red ? '红方' : '黑方';
+      _showWinnerDialog(
+        loser == ChessColor.red ? ChessColor.black : ChessColor.red,
+        reason: '$loserName认输（投子判负）！',
+      );
+      return;
+    }
     final loser = _isEndgame
         ? _egPlayerColor
         : (widget.isPvP ? _currentTurn : _humanColor);
@@ -946,6 +1047,11 @@ class _ChessGamePageState extends State<ChessGamePage> {
   /// 残局口径：和棋=未通关，不写对局记录
   Future<void> _offerDraw() async {
     if (_isGameOver || _board.isDarkMode) return;
+    // 联机模式：发送求和请求，等待对手回复
+    if (widget.isOnline) {
+      _sendOnlineDrawOffer();
+      return;
+    }
     if (widget.isPvP && !_isEndgame) {
       final answer = _currentTurn == ChessColor.red ? '黑方' : '红方';
       final agreed = await showDialog<bool>(
@@ -1556,9 +1662,398 @@ class _ChessGamePageState extends State<ChessGamePage> {
     }
   }
 
-  /// 将触摸坐标解析为棋盘行列，返回 (row, col) 或 null
-  /// 命中与像素换算全部下沉到 BoardMetrics.hitTest（渲染/命中唯一权威源，
-  /// 与摆盘页共用），本页只负责喂入本局视角的 flip
+  // =========================================================================
+  // 联机模式（局域网 P2P）
+  // =========================================================================
+
+  /// 注册网络回调（在 initState 中调用）
+  void _setupOnlineListeners() {
+    // 确定本机角色：由 lobby_page 通过全局服务状态判断
+    _isHost = _serverSvc.isConnected;
+    // 注册消息回调
+    if (_isHost) {
+      _serverSvc.onMessage = _onOnlineMessage;
+      _serverSvc.onDisconnected = _onOnlineDisconnected;
+      // 接管连接建立回调：跳转前挂在 lobby_page 的 onConnected 指向已销毁的
+      // State，断线重连时触发即崩溃，必须在此改绑对局页自身
+      _serverSvc.onConnected = _onOnlineReconnected;
+    } else {
+      _clientSvc.onMessage = _onOnlineMessage;
+      _clientSvc.onDisconnected = _onOnlineDisconnected;
+      _clientSvc.onConnected = _onOnlineReconnected;
+      // 接管握手回调：重连时 Host 会再发一次 handshake，避免打到已销毁的 lobby
+      _clientSvc.onHandshake = (_) {};
+    }
+    // 联机模式等待对手先手（如果当前不是自己的轮次）
+    if (_currentTurn != widget.humanColor) {
+      _waitingOpponentMove = true;
+    }
+  }
+
+  /// 清理网络回调（在 dispose 中调用）
+  void _teardownOnlineListeners() {
+    if (_isHost) {
+      _serverSvc.onMessage = null;
+      _serverSvc.onDisconnected = null;
+      _serverSvc.onConnected = null;
+    } else {
+      _clientSvc.onMessage = null;
+      _clientSvc.onDisconnected = null;
+      _clientSvc.onConnected = null;
+      _clientSvc.onHandshake = null;
+    }
+  }
+
+  /// 向网络发送一步着法
+  void _sendOnlineMove(int fromRow, int fromCol, int toRow, int toCol) {
+    final iccs = moveToIccs(
+      Move(from: Point<int>(fromRow, fromCol), to: Point<int>(toRow, toCol)),
+    );
+    if (_isHost) {
+      _serverSvc.sendMove(iccs);
+    } else {
+      _clientSvc.sendMove(iccs);
+    }
+    _waitingOpponentMove = true;
+  }
+
+  /// 断线重连成功：Host 作为盘面权威，立即向对方全量同步当前状态；
+  /// Guest 侧不主动发（重连后由 _clientSvc.onConnected 触发本函数但 _isHost=false，
+  /// 直接返回），等 Host 的 stateSync 到达后在 _applyStateSync 中复位断线态
+  void _onOnlineReconnected() {
+    if (!mounted) return;
+    if (_isHost) {
+      _broadcastStateSync();
+    }
+  }
+
+  /// 组装并广播全量状态（发送方为盘面权威）：开局快照 + 完整着法序列 + 棋钟 + 行方
+  void _broadcastStateSync() {
+    final flat = <int>[];
+    for (final rec in _board.history) {
+      final m = rec.move;
+      flat.addAll([m.from.x, m.from.y, m.to.x, m.to.y]);
+    }
+    if (_isHost) {
+      _serverSvc.sendStateSync(
+        layout: _initialPieceData,
+        moves: flat,
+        redMs: _matchRemMsRed,
+        blackMs: _matchRemMsBlack,
+        stepMs: _stepRemMs,
+        redTurn: _currentTurn == ChessColor.red,
+      );
+    } else {
+      _clientSvc.sendStateSync(
+        layout: _initialPieceData,
+        moves: flat,
+        redMs: _matchRemMsRed,
+        blackMs: _matchRemMsBlack,
+        stepMs: _stepRemMs,
+        redTurn: _currentTurn == ChessColor.red,
+      );
+    }
+  }
+
+  /// 收到对方全量同步：以发送方为权威重建盘面与棋钟，并解除断线/等待/悔棋锁。
+  /// 版本不符或载荷残缺时忽略（保持本机态），避免按错误数据起盘
+  void _applyStateSync(Map<String, dynamic> payload) {
+    final proto = (payload['protocol'] as num?)?.toInt() ?? 0;
+    final layout = (payload['layout'] as List?)?.cast<int>();
+    final moves = (payload['moves'] as List?)?.cast<int>();
+    if (proto != LanServerService.kProtocolVersion ||
+        layout == null ||
+        layout.length != 360 ||
+        moves == null ||
+        moves.length % 4 != 0) {
+      debugPrint('Online: stateSync rejected (proto=$proto)');
+      return;
+    }
+    // 从开局快照重建，逐步 makeMove 复原全程（吃子区/翻面/长将键历史随
+    // makeMove 同步重建，与 _resumeFromRecord 同源）
+    final rebuilt = ChessBoard.fromSnapshot(
+      mode: _board.mode,
+      pieceData: layout,
+      recentMoveData: const [-1, -1, -1, -1, -1, -1, -1, -1],
+      positionKeys: const [],
+    );
+    for (int i = 0; i + 3 < moves.length; i += 4) {
+      rebuilt.makeMove(moves[i], moves[i + 1], moves[i + 2], moves[i + 3]);
+    }
+    setState(() {
+      _board = rebuilt;
+      _initialPieceData = List<int>.from(layout);
+      _currentTurn = payload['redTurn'] == true
+          ? ChessColor.red
+          : ChessColor.black;
+      _waitingOpponentMove = _currentTurn != widget.humanColor;
+      _disconnected = false;
+      _undoRequested = false;
+      _opponentUndoPending = false;
+      _hintMove = null;
+      _selectedPoint = null;
+      _isGameOver = false;
+      if (_clockOn) {
+        _matchRemMsRed =
+            (payload['redMs'] as num?)?.toInt() ?? _matchRemMsRed;
+        _matchRemMsBlack =
+            (payload['blackMs'] as num?)?.toInt() ?? _matchRemMsBlack;
+        _reanchorClock();
+        _stepRemMs = (payload['stepMs'] as num?)?.toInt() ?? _stepRemMs;
+        _startTicker();
+      }
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已与对手同步局面')),
+    );
+  }
+
+  /// 收到网络消息的统一处理入口
+  void _onOnlineMessage(LanMessage msg) {
+    if (!mounted) return;
+    switch (msg.type) {
+      case LanMsgType.move:
+        _applyOpponentMove(msg.payload['iccs'] as String? ?? '');
+        break;
+      case LanMsgType.resign:
+        _onOpponentResign();
+        break;
+      case LanMsgType.drawOffer:
+        _onOpponentDrawOffer();
+        break;
+      case LanMsgType.drawAccept:
+        _showDrawDialog(reason: '对手接受求和');
+        break;
+      case LanMsgType.drawReject:
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('对手拒绝和棋')),
+        );
+        break;
+      case LanMsgType.undoRequest:
+        _onOpponentUndoRequest(msg.payload['plyCount'] as int? ?? 1);
+        break;
+      case LanMsgType.undoAccept:
+        _onUndoAccepted();
+        break;
+      case LanMsgType.undoReject:
+        _onUndoRejected();
+        break;
+      case LanMsgType.stateSync:
+        _applyStateSync(msg.payload);
+        break;
+      case LanMsgType.error:
+        final reason = msg.payload['reason'] as String? ?? '未知错误';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('网络错误：$reason'), backgroundColor: Colors.red.shade700),
+        );
+        break;
+      default:
+        break;
+    }
+  }
+
+  /// 应用对手的着法（从网络接收）
+  void _applyOpponentMove(String iccs) {
+    if (iccs.length != 4) return;
+    try {
+      final move = iccsToMove(iccs);
+      final fr = move.from.x, fc = move.from.y;
+      final tr = move.to.x, tc = move.to.y;
+      // 服务端校验：着法必须合法
+      if (!_board.isValidMove(fr, fc, tr, tc)) {
+        debugPrint('Online: illegal opponent move $iccs, ignored');
+        return;
+      }
+      setState(() {
+        _board.makeMove(fr, fc, tr, tc);
+        _currentTurn = _currentTurn == ChessColor.red
+            ? ChessColor.black
+            : ChessColor.red;
+        _waitingOpponentMove = false;
+        _reanchorClock();
+        _checkGameOver();
+        _afterMove();
+      });
+    } catch (e) {
+      debugPrint('Online: failed to parse move "$iccs": $e');
+    }
+  }
+
+  /// 对手认输
+  void _onOpponentResign() {
+    if (_isGameOver) return;
+    final winner = widget.humanColor;
+    _showWinnerDialog(winner, reason: '对手认输！');
+  }
+
+  /// 收到对手求和，弹窗让本机玩家决定
+  void _onOpponentDrawOffer() {
+    if (_isGameOver) return;
+    showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('对手求和'),
+        content: const Text('对方提议和棋，是否同意？'),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop(false);
+              if (_isHost) {
+                _serverSvc.sendDrawReject();
+              } else {
+                _clientSvc.sendDrawReject();
+              }
+            },
+            child: const Text('拒绝'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.of(ctx).pop(true);
+              if (_isHost) {
+                _serverSvc.sendDrawAccept();
+              } else {
+                _clientSvc.sendDrawAccept();
+              }
+              _showDrawDialog(reason: '双方同意和棋');
+            },
+            child: const Text('同意和棋'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 收到对手悔棋请求，弹窗让本机玩家决定（终局态也可同意——悔棋复活）
+  void _onOpponentUndoRequest(int plyCount) {
+    if (_disconnected || _opponentUndoPending) return;
+    _opponentUndoPending = true;
+    showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('对手请求悔棋'),
+        content: Text('对方希望悔回 $plyCount 步，是否同意？'),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop(false);
+              _opponentUndoPending = false;
+              if (_isHost) {
+                _serverSvc.sendUndoReject();
+              } else {
+                _clientSvc.sendUndoReject();
+              }
+            },
+            child: const Text('拒绝'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.of(ctx).pop(true);
+              _opponentUndoPending = false;
+              if (_isHost) {
+                _serverSvc.sendUndoAccept();
+              } else {
+                _clientSvc.sendUndoAccept();
+              }
+              // 执行悔棋
+              _doOnlineUndo(plyCount);
+            },
+            child: const Text('同意悔棋'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 联机模式悔棋：发送悔棋请求给对手，等待确认
+  void _requestOnlineUndo() {
+    // 终局态也可发起：与本地人人一致，同意后悔回最后一手复活本局
+    if (_undoRequested) return;
+    setState(() => _undoRequested = true);
+    if (_isHost) {
+      _serverSvc.sendUndoRequest();
+    } else {
+      _clientSvc.sendUndoRequest();
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('悔棋请求已发送，等待对手确认...')),
+    );
+  }
+
+  /// 对手同意悔棋
+  void _onUndoAccepted() {
+    if (!mounted) return;
+    setState(() => _undoRequested = false);
+    // 与本地人人对战一致：恒回退 1 个半着（撤回盘面最后一手）
+    _doOnlineUndo(1);
+    // 悔棋竞态兜底：发起方以本机终态为准广播全量同步，校正双方盘面
+    // （若对手在请求在途时恰好落子，其本地回退会与本机差一手，此处拉齐）
+    _broadcastStateSync();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('对手同意悔棋')),
+    );
+  }
+
+  /// 对手拒绝悔棋
+  void _onUndoRejected() {
+    if (!mounted) return;
+    setState(() => _undoRequested = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('对手拒绝悔棋')),
+    );
+  }
+
+  /// 执行联机悔棋（回退 [plyCount] 步，现行语义恒 1 步）；
+  /// 终局态一并复活：清胜负标记、重续棋钟、退出等待（行方由手数奇偶推回）
+  void _doOnlineUndo(int plyCount) {
+    setState(() {
+      _hintMove = null;
+      _selectedPoint = null;
+      for (int i = 0; i < plyCount && _board.history.isNotEmpty; i++) {
+        _board.undoMove();
+      }
+      // 行方按剩余手数奇偶还原（红恒先手）
+      _currentTurn = _board.history.length.isEven
+          ? ChessColor.red
+          : ChessColor.black;
+      // 悔棋后如果轮到自己，取消等待状态
+      _waitingOpponentMove = _currentTurn != widget.humanColor;
+      _isGameOver = false;
+      _reanchorClock();
+      if (_clockOn) _startTicker();
+    });
+  }
+
+  /// 对手断线
+  void _onOnlineDisconnected() {
+    if (!mounted) return;
+    setState(() => _disconnected = true);
+    _stopClock();
+  }
+
+  /// 联机模式发送认输
+  void _sendOnlineResign() {
+    if (_isHost) {
+      _serverSvc.sendResign();
+    } else {
+      _clientSvc.sendResign();
+    }
+  }
+
+  /// 联机模式发送求和
+  void _sendOnlineDrawOffer() {
+    if (_isHost) {
+      _serverSvc.sendDrawOffer();
+    } else {
+      _clientSvc.sendDrawOffer();
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('求和请求已发送')),
+    );
+  }
+
+  // =========================================================================
+  // 触摸解析
+  // =========================================================================
   Point<int>? _parseBoardPosition(Offset localPosition, Size size) =>
       BoardMetrics.hitTest(localPosition, size, flip: _flipped);
 
@@ -1600,7 +2095,11 @@ class _ChessGamePageState extends State<ChessGamePage> {
         (!_sandbox &&
             _enginePlaysForOpponent &&
             _currentTurn == _aiColor) ||
-        (_isEndgame && _egAwaitReply)) {
+        (_isEndgame && _egAwaitReply) ||
+        (widget.isOnline && _waitingOpponentMove) ||
+        (widget.isOnline && _disconnected) ||
+        (widget.isOnline && _undoRequested) ||
+        (widget.isOnline && _opponentUndoPending)) {
       return;
     }
 
@@ -1677,6 +2176,14 @@ class _ChessGamePageState extends State<ChessGamePage> {
           _checkGameOver();
         }
         _afterMove();
+        // 联机模式：落子后发送给对手。注意不能用 !_isGameOver 做守卫——
+        // 上面 _checkGameOver() 已把「本步致杀」置为终局，那样恰好会把
+        // 绝杀那一手拦下不发，导致本机弹杀窗而对手棋盘停在上一手两边分叉。
+        // 本方法入口已拦截 _isGameOver，能走到此处必是本步刚落的有效着，
+        // 无论是否致杀都须照发，让对手同步看到这步并各自弹出一致结算。
+        if (widget.isOnline && !_disconnected) {
+          _sendOnlineMove(fromRow, fromCol, row, col);
+        }
         return;
       }
 
@@ -1862,6 +2369,13 @@ class _ChessGamePageState extends State<ChessGamePage> {
   /// 已终局（关掉结算弹窗后点悔棋）时先复活本局：AI 致终局的最后一手
   /// 连同玩家前一手一起撤销（玩家获得规避机会），玩家自己走出终局则仅撤 1 手
   void _undo() {
+    // 联机模式：悔棋需对手确认；终局态放开（同意后悔一手复活）
+    if (widget.isOnline) {
+      if (_disconnected || _undoRequested) return;
+      if (_board.history.isEmpty) return;
+      _requestOnlineUndo();
+      return;
+    }
     if (_isEndgame) {
       _undoEndgame();
       return;
@@ -1960,6 +2474,8 @@ class _ChessGamePageState extends State<ChessGamePage> {
         ? '${_egResearch ? '研究' : '残局'}·${widget.endgame!.title}'
         : _isCustom
         ? '自摆演练'
+        : widget.isOnline
+        ? (_board.isDarkMode ? '联机暗棋' : '局域网对战')
         : _sandbox
         ? '沙盘推演'
         : _board.isDarkMode
@@ -2132,6 +2648,39 @@ class _ChessGamePageState extends State<ChessGamePage> {
                                   ),
                                 ),
                               ),
+                            // 联机断线遮罩
+                            if (widget.isOnline && _disconnected)
+                              Positioned.fill(
+                                child: Container(
+                                  color: Colors.black.withValues(alpha: 0.55),
+                                  child: Center(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Icons.wifi_off,
+                                            size: 48, color: Colors.red.shade300),
+                                        const SizedBox(height: 12),
+                                        const Text(
+                                          '对手已断线',
+                                          style: TextStyle(
+                                              fontSize: 20,
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.bold),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          '等待重连中（60秒超时判负）',
+                                          style: TextStyle(
+                                              fontSize: 14,
+                                              color: Colors.white70),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            // 联机等待对手落子不再加浮层提示：棋钟行方高亮与
+                            // 顶栏回合已足够表达等待态，叠字反而干扰观盘
                           ],
                         ),
                       );
@@ -2164,7 +2713,8 @@ class _ChessGamePageState extends State<ChessGamePage> {
                       child: Row(
                         children: [
                           // 支招按钮：AI 推荐当前行方一手并高亮起终点，不代走；
-                          // 搜索中转圈代替图标；轮到 AI/终局/思考中禁用
+                          // 搜索中转圈代替图标；轮到 AI/终局/思考中禁用；联机模式隐藏
+                          if (!widget.isOnline)
                           IconButton(
                             icon: _isHintThinking
                                 ? const SizedBox(
@@ -2258,8 +2808,8 @@ class _ChessGamePageState extends State<ChessGamePage> {
                           // 存档按钮：进行中的局面写入存档位（历史对局页可继续）；
                           // 空局/终局/AI 思考中不可存（首手前存档无意义，思考中状态不稳定）；
                           // 残局与自摆演练局不入对局存档（残局进度由 EndgameService
-                          // 单独记录，自摆局定位为纯演练不入库），不出按钮
-                          if (!_isEndgame && !_isCustom)
+                          // 单独记录，自摆局定位为纯演练不入库），不出按钮；联机模式隐藏
+                          if (!_isEndgame && !_isCustom && !widget.isOnline)
                             IconButton(
                             icon: const Icon(Icons.save),
                             tooltip: '保存本局（存档）',
@@ -2305,7 +2855,9 @@ class _ChessGamePageState extends State<ChessGamePage> {
                                   ? null
                                   : _resign,
                             ),
-                          // 重新开始按钮
+                          // 重新开始按钮（联机模式隐藏：重开仅重置本机盘面，
+                          // 不通知对手，会造成两边局面分叉）
+                          if (!widget.isOnline)
                           IconButton(
                             icon: const Icon(Icons.refresh),
                             tooltip: '重新开始',
