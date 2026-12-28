@@ -39,6 +39,34 @@ bool banqiCanCapture(ChessType atkType, ChessType defType) {
   return banqiPieceRank(atkType) >= banqiPieceRank(defType);
 }
 
+/// 联机动作编码（复用 move 消息的 iccs 字符串字段，翻棋坐标 r∈0-3、c∈0-7 均个位数字）：
+/// - 翻面：`"F{r}{c}"`（长 3）
+/// - 走/吃：`"M{fr}{fc}{tr}{tc}"`（长 5）
+String encodeBanqiAction(Point<int> from, Point<int> to, bool reveal) =>
+    reveal ? 'F${from.x}${from.y}' : 'M${from.x}${from.y}${to.x}${to.y}';
+
+/// 解码联机动作串为 (from, to, isReveal)；格式非法返回 null。
+/// 翻面时 from == to。
+(Point<int>, Point<int>, bool)? decodeBanqiAction(String code) {
+  if (code.isEmpty) return null;
+  final digits = code.substring(1);
+  if (code[0] == 'F' && digits.length == 2) {
+    final r = int.tryParse(digits[0]), c = int.tryParse(digits[1]);
+    if (r == null || c == null) return null;
+    final p = Point(r, c);
+    return (p, p, true);
+  }
+  if (code[0] == 'M' && digits.length == 4) {
+    final fr = int.tryParse(digits[0]),
+        fc = int.tryParse(digits[1]),
+        tr = int.tryParse(digits[2]),
+        tc = int.tryParse(digits[3]);
+    if (fr == null || fc == null || tr == null || tc == null) return null;
+    return (Point(fr, fc), Point(tr, tc), false);
+  }
+  return null;
+}
+
 /// 吃子结果枚举
 enum BanqiCaptureResult {
   /// 不合法（等级不够）
@@ -136,6 +164,30 @@ class BanqiBoard {
   /// 构造并立即初始化
   BanqiBoard({Random? random}) {
     initBoard(random: random);
+  }
+
+  /// 联机：从 [encodeSnapshot] 产物（128 元）重建盘面，跳过随机铺子，
+  /// 使 Host 与 Guest 从同一暗布局起局（两端隐藏信息严格一致）。
+  /// currentTurn/colorAssigned 保持初始约定（红先·未定色），后续动作重放自然演化。
+  /// 长度非法抛 [ArgumentError]，交由调用方拒绝进入。
+  BanqiBoard.fromSnapshot(List<int> data) {
+    if (data.length != kCellCount * 4) {
+      throw ArgumentError('BanqiBoard.fromSnapshot: 非法快照长度 ${data.length}');
+    }
+    int i = 0;
+    for (int r = 0; r < kRows; r++) {
+      for (int c = 0; c < kCols; c++) {
+        final typeIdx = data[i] - 1; // encodeSnapshot 存 type.index+1（0=空格）
+        if (typeIdx >= 0 && typeIdx < ChessType.values.length) {
+          grid[r][c] = ChessPiece(
+            type: ChessType.values[typeIdx],
+            color: ChessColor.values[data[i + 1]],
+            revealed: data[i + 3] == 1,
+          );
+        }
+        i += 4;
+      }
+    }
   }
 
   /// 初始化：清空棋盘与历史，将 16 红 + 16 黑共 32 子随机打乱背面朝上铺满

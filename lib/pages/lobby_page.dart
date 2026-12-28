@@ -7,11 +7,13 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/banqi_board.dart';
 import '../core/chess_board.dart';
 import '../core/chess_model.dart';
 import '../services/app_version_service.dart';
 import '../services/lan_server_service.dart';
 import '../services/settings_service.dart';
+import 'banqi_game_page.dart';
 import 'game_page.dart';
 
 /// 局域网对战大厅
@@ -39,8 +41,8 @@ class _LobbyPageState extends State<LobbyPage> {
   bool _inRoom = false; // 对手已在房间内（连接建立，等待双方就绪）
   bool _myReady = false; // 本机已点准备
   bool _oppReady = false; // 对手已准备
-  List<int>? _pendingDarkLayout; // 暗棋开局布局（Host 本地生成，随 gameStart 下发；
-  // Guest 侧存对方下发的值，跳转时透传给对局页）
+  List<int>? _pendingLayout; // 随机布局开局快照（暗棋 360 / 翻棋 128）：Host 本地生成，
+  // 随 gameStart 下发；Guest 侧存对方下发的值，跳转时透传给对应对局页
   // 棋钟配置（Host 以本机设置为权威，roomConfig/gameStart 下发；Guest 同步后据此开局）：
   bool _roomMatchOn = false; // 启用对战时长
   bool _roomStepOn = false; // 启用单步时限
@@ -60,6 +62,11 @@ class _LobbyPageState extends State<LobbyPage> {
   /// 开局瞬间另以 gameStart 载荷为最终权威
   ChessColor get _myColor =>
       _hostMode == _hostTakesRed ? ChessColor.red : ChessColor.black;
+
+  /// 房间面板身份标注：翻棋按先翻/后翻（Host 恒先翻），其余按执子色
+  String get _myRoleTag => _roomMode == 'banqi'
+      ? (_hostMode ? '先翻' : '后翻')
+      : '执${_myColor == ChessColor.red ? '红' : '黑'}';
 
   @override
   void initState() {
@@ -286,16 +293,22 @@ class _LobbyPageState extends State<LobbyPage> {
         if (!_hostMode) {
           final mode = msg.payload['mode'] as String? ?? 'standard';
           final rawLayout = (msg.payload['layout'] as List?)?.cast<int>();
-          if (mode == 'dark' && (rawLayout == null || rawLayout.length != 360)) {
-            // 暗棋布局缺失/残缺：起局必错盘，拒绝进入
-            setState(() => _statusText = '暗棋开局布局缺失（对方版本异常），已取消进入');
+          // 暗棋需 360、翻棋需 128 编码快照；残缺则起局必错盘，拒绝进入
+          final needLen = switch (mode) {
+            'dark' => 360,
+            'banqi' => 128,
+            _ => 0,
+          };
+          if (needLen > 0 &&
+              (rawLayout == null || rawLayout.length != needLen)) {
+            setState(() => _statusText = '开局布局缺失（对方版本异常），已取消进入');
             return;
           }
           setState(() {
             _roomMode = mode;
             _hostTakesRed =
                 (msg.payload['hostColor'] as String? ?? 'red') == 'red';
-            _pendingDarkLayout = mode == 'dark' ? rawLayout : null;
+            _pendingLayout = needLen > 0 ? rawLayout : null;
             // 棋钟以开局瞬间载荷为最终权威（防面板显示态滞后）
             _roomMatchOn = msg.payload['matchOn'] == true;
             _roomStepOn = msg.payload['stepOn'] == true;
@@ -375,13 +388,15 @@ class _LobbyPageState extends State<LobbyPage> {
   }
 
   void _startGame() {
-    // 暗棋：Host 本地生成随机布局（360 格编码快照），随 gameStart 下发，
-    // 自己跳转时也传同一份——两端从同一盘起局，不靠种子各自重随
+    // 暗棋/翻棋：Host 本地生成随机布局编码快照，随 gameStart 下发，自己
+    // 跳转时也传同一份——两端从同一盘起局，不靠种子各自重随
     List<int>? layout;
     if (_roomMode == 'dark') {
       layout = ChessBoard(mode: GameMode.dark).encodePieceSnapshot();
+    } else if (_roomMode == 'banqi') {
+      layout = BanqiBoard().encodeSnapshot();
     }
-    _pendingDarkLayout = layout;
+    _pendingLayout = layout;
     _syncHostClockToRoom();
     _server.sendGameStart(
       mode: _roomMode,
@@ -398,6 +413,18 @@ class _LobbyPageState extends State<LobbyPage> {
   void _goToGame() {
     if (_navigatedToGame) return; // 防重复触发
     _navigatedToGame = true;
+    if (_roomMode == 'banqi') {
+      // 翻棋：颜色由首翻自动定，不传执子色；布局取 Host 下发的 128 快照
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => BanqiGamePage(
+            isOnline: true,
+            onlineLayout: _pendingLayout,
+          ),
+        ),
+      );
+      return;
+    }
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
         builder: (_) => ChessGamePage(
@@ -405,7 +432,7 @@ class _LobbyPageState extends State<LobbyPage> {
           isOnline: true,
           humanColor: _myColor,
           gameMode: _roomMode == 'dark' ? GameMode.dark : GameMode.normal,
-          onlineLayout: _roomMode == 'dark' ? _pendingDarkLayout : null,
+          onlineLayout: _roomMode == 'dark' ? _pendingLayout : null,
           onlineMatchOn: _roomMatchOn,
           onlineStepOn: _roomStepOn,
           onlineMatchMinutes: _roomMatchMinutes,
@@ -428,7 +455,7 @@ class _LobbyPageState extends State<LobbyPage> {
       _oppReady = false;
       _roomMode = 'standard';
       _hostTakesRed = true;
-      _pendingDarkLayout = null;
+      _pendingLayout = null;
       _roomMatchOn = false;
       _roomStepOn = false;
       _roomMatchMinutes = 10;
@@ -476,8 +503,8 @@ class _LobbyPageState extends State<LobbyPage> {
                 _SectionCard(
                   icon: Icons.group,
                   title: _hostMode
-                      ? '我的房间（Host · 执${_myColor == ChessColor.red ? '红' : '黑'}）'
-                      : '对手房间（Guest · 执${_myColor == ChessColor.red ? '红' : '黑'}）',
+                      ? '我的房间（Host · $_myRoleTag）'
+                      : '对手房间（Guest · $_myRoleTag）',
                   child: _buildRoomPanel(),
                 )
               else ...[
@@ -547,13 +574,20 @@ class _LobbyPageState extends State<LobbyPage> {
         const SizedBox(height: 4),
         _buildRoomConfig(),
         const SizedBox(height: 14),
-        _buildPlayerRow('我', _myColor, _myReady, isMe: true),
+        _buildPlayerRow(
+          '我',
+          _myColor,
+          _myReady,
+          isMe: true,
+          role: _roomMode == 'banqi' ? (_hostMode ? '先翻方' : '后翻方') : null,
+        ),
         const SizedBox(height: 10),
         _buildPlayerRow(
           '对手',
           _myColor == ChessColor.red ? ChessColor.black : ChessColor.red,
           _oppReady,
           isMe: false,
+          role: _roomMode == 'banqi' ? (_hostMode ? '后翻方' : '先翻方') : null,
         ),
         const SizedBox(height: 18),
         FilledButton.icon(
@@ -596,6 +630,9 @@ class _LobbyPageState extends State<LobbyPage> {
       _ => '标准象棋',
     };
     if (!_hostMode) {
+      final desc = _roomMode == 'banqi'
+          ? '对局设置（由房主指定）：$modeLabel · 首翻定色（房主先翻）'
+          : '对局设置（由房主指定）：$modeLabel · 房主执${_hostTakesRed ? '红（先手）' : '黑（后手）'} · 棋钟：$_clockSummary';
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
@@ -603,7 +640,7 @@ class _LobbyPageState extends State<LobbyPage> {
           borderRadius: BorderRadius.circular(10),
         ),
         child: Text(
-          '对局设置（由房主指定）：$modeLabel · 房主执${_hostTakesRed ? '红（先手）' : '黑（后手）'} · 棋钟：$_clockSummary',
+          desc,
           style: TextStyle(fontSize: 14, color: Colors.blueGrey.shade800),
         ),
       );
@@ -623,7 +660,7 @@ class _LobbyPageState extends State<LobbyPage> {
             color: Colors.brown.shade800,
           )),
           const SizedBox(height: 8),
-          // 模式选择：标准/暗棋已开放，翻棋待第三步接通
+          // 模式选择：标准/暗棋/翻棋均已开放
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -632,31 +669,40 @@ class _LobbyPageState extends State<LobbyPage> {
                   () => _updateRoomConfig(mode: 'standard')),
               _configChip('暗棋', _roomMode == 'dark', true,
                   () => _updateRoomConfig(mode: 'dark')),
-              _configChip('翻棋（即将开放）', false, false, null),
+              _configChip('翻棋', _roomMode == 'banqi', true,
+                  () => _updateRoomConfig(mode: 'banqi')),
             ],
           ),
           const SizedBox(height: 10),
-          // 换先后手：房主执红/执黑
-          Row(
-            children: [
-              Text('执子：', style: TextStyle(
-                fontSize: 13,
-                color: Colors.brown.shade800,
-              )),
-              _configChip('我执红（先手）', _hostTakesRed, true,
-                  () => _updateRoomConfig(hostTakesRed: true)),
-              const SizedBox(width: 8),
-              _configChip('我执黑（后手）', !_hostTakesRed, true,
-                  () => _updateRoomConfig(hostTakesRed: false)),
-            ],
-          ),
+          // 换先后手：房主执红/执黑（翻棋首翻自动定色，此项不适用，隐藏）
+          if (_roomMode != 'banqi')
+            Row(
+              children: [
+                Text('执子：', style: TextStyle(
+                  fontSize: 13,
+                  color: Colors.brown.shade800,
+                )),
+                _configChip('我执红（先手）', _hostTakesRed, true,
+                    () => _updateRoomConfig(hostTakesRed: true)),
+                const SizedBox(width: 8),
+                _configChip('我执黑（后手）', !_hostTakesRed, true,
+                    () => _updateRoomConfig(hostTakesRed: false)),
+              ],
+            )
+          else
+            Text(
+              '执子：翻棋由首翻定色（房主先翻）',
+              style: TextStyle(fontSize: 13, color: Colors.brown.shade800),
+            ),
           const SizedBox(height: 10),
-          // 棋钟：取 Host 本机设置作权威下发（不在房间内直接调，需去设置页改）
-          Text(
-            '棋钟（取你本机设置）：$_clockSummary',
-            style: TextStyle(fontSize: 13, color: Colors.brown.shade800),
-          ),
-          const SizedBox(height: 6),
+          // 棋钟：取 Host 本机设置作权威下发（翻棋不计钟，隐藏）
+          if (_roomMode != 'banqi') ...[
+            Text(
+              '棋钟（取你本机设置）：$_clockSummary',
+              style: TextStyle(fontSize: 13, color: Colors.brown.shade800),
+            ),
+            const SizedBox(height: 6),
+          ],
           Text(
             '修改设置后双方需重新准备',
             style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
@@ -696,8 +742,9 @@ class _LobbyPageState extends State<LobbyPage> {
   }
   
   Widget _buildPlayerRow(String who, ChessColor color, bool ready,
-      {required bool isMe}) {
-    final colorName = color == ChessColor.red ? '红方' : '黑方';
+      {required bool isMe, String? role}) {
+    final isBanqi = role != null;
+    final colorName = role ?? (color == ChessColor.red ? '红方' : '黑方');
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
@@ -708,10 +755,11 @@ class _LobbyPageState extends State<LobbyPage> {
         children: [
           CircleAvatar(
             radius: 14,
-            backgroundColor:
-                color == ChessColor.red ? Colors.red.shade700 : Colors.black87,
+            backgroundColor: isBanqi
+                ? Colors.purple.shade400
+                : (color == ChessColor.red ? Colors.red.shade700 : Colors.black87),
             child: Text(
-              color == ChessColor.red ? '帥' : '將',
+              isBanqi ? '⇅' : (color == ChessColor.red ? '帥' : '將'),
               style: const TextStyle(color: Colors.white, fontSize: 13),
             ),
           ),

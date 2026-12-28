@@ -640,4 +640,119 @@ void main() {
       expect(result.action.to.y, 2);
     });
   });
+
+  group('联机：快照往返 fromSnapshot', () {
+    test('encodeSnapshot → fromSnapshot 逐格 type/color/revealed 一致', () {
+      final src = BanqiBoard(random: Random(2026));
+      final snap = src.encodeSnapshot();
+      expect(snap.length, BanqiBoard.kCellCount * 4); // 128
+      final dst = BanqiBoard.fromSnapshot(snap);
+      for (int r = 0; r < BanqiBoard.kRows; r++) {
+        for (int c = 0; c < BanqiBoard.kCols; c++) {
+          final a = src.grid[r][c];
+          final b = dst.grid[r][c];
+          if (a == null) {
+            expect(b, isNull, reason: '($r,$c) 应为空');
+            continue;
+          }
+          expect(b, isNotNull, reason: '($r,$c) 应有子');
+          expect(b!.type, a.type, reason: '($r,$c) type');
+          expect(b.color, a.color, reason: '($r,$c) color');
+          expect(b.revealed, a.revealed, reason: '($r,$c) revealed');
+        }
+      }
+      // 起局态一致：全暗、红黑各 16、未定色、红先
+      int red = 0, black = 0, unrevealed = 0;
+      for (int r = 0; r < BanqiBoard.kRows; r++) {
+        for (int c = 0; c < BanqiBoard.kCols; c++) {
+          final p = dst.grid[r][c]!;
+          if (!p.revealed) unrevealed++;
+          p.color == ChessColor.red ? red++ : black++;
+        }
+      }
+      expect(red, 16);
+      expect(black, 16);
+      expect(unrevealed, 32);
+      expect(dst.colorAssigned, false);
+      expect(dst.currentTurn, ChessColor.red);
+      expect(dst.history, isEmpty);
+    });
+
+    test('非法长度快照抛 ArgumentError', () {
+      expect(
+        () => BanqiBoard.fromSnapshot(List<int>.filled(127, 0)),
+        throwsArgumentError,
+      );
+      expect(
+        () => BanqiBoard.fromSnapshot(const <int>[]),
+        throwsArgumentError,
+      );
+    });
+
+    test('两端从同一快照重放同一动作序列 → 盘面一致（隐信息对齐）', () {
+      final snap = BanqiBoard(random: Random(7)).encodeSnapshot();
+      final p1 = BanqiBoard.fromSnapshot(snap);
+      final p2 = BanqiBoard.fromSnapshot(snap);
+      // P1 找一颗暗子翻面（双方同一布局，坐标相同）
+      int? rr, cc;
+      for (int r = 0; r < BanqiBoard.kRows && rr == null; r++) {
+        for (int c = 0; c < BanqiBoard.kCols; c++) {
+          if (!p1.grid[r][c]!.revealed) {
+            rr = r;
+            cc = c;
+            break;
+          }
+        }
+      }
+      expect(p1.revealPiece(rr!, cc!), true);
+      expect(p2.revealPiece(rr, cc), true);
+      expect(p1.history.last.wasColorAssignment, true);
+      expect(p2.history.last.wasColorAssignment, true);
+      // 首翻定色后的阵营色两端一致（供 _p1Color 派生）
+      expect(p1.history.last.movedPiece.color, p2.history.last.movedPiece.color);
+      expect(p1.currentTurn, p2.currentTurn);
+      expect(p1.grid[rr][cc]!.type, p2.grid[rr][cc]!.type);
+    });
+  });
+
+  group('联机：动作编解码 encodeBanqiAction / decodeBanqiAction', () {
+    test('翻面往返：F{r}{c}，from==to，isReveal=true', () {
+      final code = encodeBanqiAction(const Point(2, 5), const Point(2, 5), true);
+      expect(code, 'F25');
+      final d = decodeBanqiAction(code);
+      expect(d, isNotNull);
+      expect(d!.$1, const Point(2, 5));
+      expect(d.$2, const Point(2, 5));
+      expect(d.$3, true);
+    });
+
+    test('走/吃往返：M{fr}{fc}{tr}{tc}，isReveal=false', () {
+      final code = encodeBanqiAction(const Point(1, 3), const Point(1, 4), false);
+      expect(code, 'M1314');
+      final d = decodeBanqiAction(code);
+      expect(d, isNotNull);
+      expect(d!.$1, const Point(1, 3));
+      expect(d.$2, const Point(1, 4));
+      expect(d.$3, false);
+    });
+
+    test('边界坐标（0,0 与 3,7）仍可往返', () {
+      expect(encodeBanqiAction(const Point(0, 0), const Point(0, 0), true), 'F00');
+      final d = decodeBanqiAction(
+          encodeBanqiAction(const Point(3, 7), const Point(2, 7), false));
+      expect(d!.$1, const Point(3, 7));
+      expect(d.$2, const Point(2, 7));
+      expect(d.$3, false);
+    });
+
+    test('非法串解码返回 null', () {
+      expect(decodeBanqiAction(''), isNull);
+      expect(decodeBanqiAction('X12'), isNull); // 未知前缀
+      expect(decodeBanqiAction('F1'), isNull); // 翻面位数不足
+      expect(decodeBanqiAction('F123'), isNull); // 翻面位数过多
+      expect(decodeBanqiAction('M123'), isNull); // 走子位数不足
+      expect(decodeBanqiAction('M12345'), isNull); // 走子位数过多
+      expect(decodeBanqiAction('Fab'), isNull); // 非数字
+    });
+  });
 }
