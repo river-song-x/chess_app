@@ -177,9 +177,9 @@ class SettingsPage extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     const Text(
-                      '打包残局通关进度、历史对局与设置为一段文本。' +
-                          '同签名覆盖安装不会丢数据；卸载重装/换设备前请先导出，' +
-                          '存进备忘录后在新环境导入即恢复',
+                      '打包残局通关进度、历史对局与设置为一段文本。'
+                      '同签名覆盖安装不会丢数据；卸载重装/换设备前请先导出，'
+                      '存进备忘录后在新环境导入即恢复',
                       style: TextStyle(fontSize: 12, color: Colors.black54),
                     ),
                     const SizedBox(height: 8),

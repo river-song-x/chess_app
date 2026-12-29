@@ -223,7 +223,7 @@ Map<String, dynamic>? _processFile(
   }
   st.accepted++;
   final puzzle = {
-    'title': name.split('.').first + '局',
+    'title': '${name.split('.').first}局',
     'source': source,
     'fen': boardToFen(board, redTurn: true),
     'turn': 'w',
@@ -308,7 +308,7 @@ String? _illegalReason(ChessBoard board) {
       final p = board.pieces[r][c];
       if (p == null || p.color != ChessColor.red) continue;
       if (board.getSafeLegalMoves(r, c).contains(Point<int>(br, bc))) {
-        return '黑将被红吃(${c},${r})→(${bc},${br})';
+        return '黑将被红吃($c,$r)→($bc,$br)';
       }
     }
   }

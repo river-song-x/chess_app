@@ -4,7 +4,7 @@
 局域网联机对战（标准 / 暗棋 / 翻棋三棋种可在房间择一）六种模式，
 内置历史对局回放、存档续战、AI 支招、赛后 AI 复盘分析、人人局对战棋钟（限时判负）、对局沙盘推演与古典排局残局挑战。
 
-**版本：v1.0.32 (build 33)**
+**版本：v1.2.0 (build 56)**
 
 **项目地址**：<https://github.com/river-song-x/chess_app>
 
@@ -159,8 +159,8 @@
 - **翻棋联机**：房间可选「翻棋」模式——Host 开局时生成随机暗布局（128 元编码快照）随 `gameStart`
   下发，两端从同一盘起局、隐藏信息严格一致；动作复用 `move` 通道（翻面 `F{行}{列}`、走吃
   `M{起行}{起列}{止行}{止列}`），**Host 恒先翻**，颜色由首翻翻出的棋子自动定色（不受「执子色」影响，
-  故翻棋房不显执子/棋钟项）；当前仅同步走子·翻面 + 认输 + 回房间再战（无悔棋/求和/棋钟，断线仅清遮罩
-  不做全量重同步，为 v1 局限）
+  故翻棋房不显执子/棋钟项）；当前同步走子·翻面 + 认输 + 求和（需对方同意，复用 drawOffer/Accept/Reject）
+  + 回房间再战（无悔棋/棋钟，断线仅清遮罩不做全量重同步，为 v1 局限）
 - **棋钟以 Host 为准**：对战时长/单步时限的开关与档位由 Host 本机设置作权威，随 `roomConfig` 同步、
   `gameStart` 开局瞬间再下发一次兜底，两端据此一致初始化（要么都有钟、要么都无，超时判负也对称），
   不再各读各的 `AppSettings`——修掉「Host 端有钟、Guest 端无钟」的错位；房间面板实时展示当前棋钟摘要
@@ -363,9 +363,9 @@ flutter run -d windows   # Windows
 ```bash
 cider bump patch --bump-build && flutter build apk --release
 cider bump patch --bump-build && flutter build apk --profile
-cider bump patch → 末尾段（修 1.0.32 → 1.0.33）
-cider bump minor → 中间段（1.0.32 → 1.1.0）← 你要的
-cider bump major → 首段（1.0.32 → 2.0.0）
+cider bump patch → 末尾段（修 1.2.0 → 1.2.1）
+cider bump minor → 中间段（1.2.0 → 1.3.0）← 你要的
+cider bump major → 首段（1.2.0 → 2.0.0）
 ```
 
 ### 🔏 正式签名证书（覆盖更新的前提，务必留存）

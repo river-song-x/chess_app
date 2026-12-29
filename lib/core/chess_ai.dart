@@ -213,8 +213,9 @@ class ChessAI {
       }
       if (rr < 0 || rr > 9 || cc < 0 || cc > 8) continue;
       if (foe(rr, cc, ChessType.rook)) return true;
-      if ((rr - r).abs() + (cc - c).abs() == 1 && foe(rr, cc, ChessType.king))
+      if ((rr - r).abs() + (cc - c).abs() == 1 && foe(rr, cc, ChessType.king)) {
         return true;
+      }
       rr += d[0];
       cc += d[1];
       while (rr >= 0 &&
@@ -238,8 +239,9 @@ class ChessAI {
     for (final d in _diagonalDirs) {
       if (foe(r + d[0], c + d[1], ChessType.advisor)) return true;
       if (foe(r + 2 * d[0], c + 2 * d[1], ChessType.elephant) &&
-          board.pieces[r + d[0]][c + d[1]] == null)
+          board.pieces[r + d[0]][c + d[1]] == null) {
         return true;
+      }
     }
     return false;
   }
@@ -413,11 +415,16 @@ class ChessAI {
 
   static List<String>? _logSink; // 搜索日志收集列表（后台搜索传入，随结果带回主线程显示）
 
-  /// 输出一条搜索日志：写入收集列表（若有）并照常打到控制台。
+  /// 是否同步输出到控制台：tool/ 脚本默认开启；App release 构建由服务层关闭，
+  /// 避免每次搜索数百条 print 拖慢 Isolate（日志仍经 _logSink 进应用内面板）
+  static bool logToConsole = true;
+
+  /// 输出一条搜索日志：写入收集列表（若有）并按开关打到控制台。
   /// 用 print 而非 Flutter 的 debugPrint——保持 core 层纯 Dart，
   /// 使 tool/ 造谱·对弈脚本可脱离 Flutter 运行时直接 dart run
   static void _log(String msg) {
     _logSink?.add(msg);
+    if (!logToConsole) return;
     // ignore: avoid_print  引擎日志本就面向控制台
     print(msg);
   }
@@ -989,13 +996,14 @@ class ChessAI {
         }
         alpha = max(alpha, maxEval);
         if (beta <= alpha) {
-          if (backup == null)
+          if (backup == null) {
             _recordQuietCutoff(
               board,
               move,
               ply,
               depth,
             ); // 安静着截断→记 killer/history
+          }
           break; // Beta 剪枝
         }
       }
@@ -1054,13 +1062,14 @@ class ChessAI {
         }
         beta = min(beta, minEval);
         if (beta <= alpha) {
-          if (backup == null)
+          if (backup == null) {
             _recordQuietCutoff(
               board,
               move,
               ply,
               depth,
             ); // 安静着截断→记 killer/history
+          }
           break; // Alpha 剪枝
         }
       }

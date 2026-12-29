@@ -1,5 +1,7 @@
 // 象棋对战主页面
 // 承载对局编排：棋盘渲染装配、触摸命中、走子/悔棋、AI 触发与结果校验、胜负判定
+// 职责分片（part 文件，见 lib/pages/game/）：棋钟、沙盘、残局、联机、AI 调度
+// 各分片 mixin 均 on _ChessGamePageBase，跨分片访问的成员在基类中抽象声明
 
 import 'dart:async';
 import 'dart:math';
@@ -27,13 +29,11 @@ import '../widgets/eval_bar.dart';
 import 'lobby_page.dart';
 import 'replay_page.dart';
 
-/// 残局正解线一步完整台阶：该决策点选项集、玩家正解着、对手棋谱应着
-/// （杀着落在变着树叶节点时无应着）；悔棋直接还原 options，天然支持分支回退
-typedef _EgStep = ({
-  List<EndgameNode> options,
-  EndgameNode player,
-  EndgameNode? opp,
-});
+part 'game/game_page_ai.dart';
+part 'game/game_page_clock.dart';
+part 'game/game_page_endgame.dart';
+part 'game/game_page_online.dart';
+part 'game/game_page_sandbox.dart';
 
 /// 象棋对战主页面（StatefulWidget）
 /// 承载棋盘渲染、用户交互、AI 走棋、游戏状态判定等核心 UI 逻辑
@@ -90,70 +90,152 @@ class ChessGamePage extends StatefulWidget {
   State<ChessGamePage> createState() => _ChessGamePageState();
 }
 
-/// 象棋对战页面的状态类
-class _ChessGamePageState extends State<ChessGamePage> {
+/// 对局页共享基类：声明各职责分片（game/ 下 part 文件的 mixin）之间
+/// 跨分片访问的状态与接口。具体实现在 _ChessGamePageState（核心对局态）
+/// 或对应 mixin 中；分片内部私有成员不在此暴露
+abstract class _ChessGamePageBase extends State<ChessGamePage> {
+  // —— 核心对局态（_ChessGamePageState 实现）——
+  // 字段在基类声明、分片 mixin 落地；分片对字段/抽象接口的再声明会触发
+  // overridden_fields 提示，属本拆分模式的固有形态，整体豁免
+  // ignore: overridden_fields
   late final ChessBoard _board; // 棋盘数据与规则对象
-  late List<int> _initialPieceData; // 开局瞬间盘面快照（历史记录的回放起点）；
-  // 注意不可声明为 late final：initState/续局/重开三处都会重新赋值，
-  // final 二次写会抛 LateInitializationError（曾致“再来一局”点击无响应）
+  // ignore: overridden_fields
+  late List<int> _initialPieceData; // 开局瞬间盘面快照（历史记录的回放起点）
+  // ignore: overridden_fields
   Point<int>? _selectedPoint; // 当前选中的棋子坐标（null 表示未选中）
+  // ignore: overridden_fields
   ChessColor _currentTurn = ChessColor.red; // 当前轮到哪方走棋（红方先行）
+  // ignore: overridden_fields
   bool _isGameOver = false; // 游戏是否已结束
-  bool _isAiThinking = false; // AI 是否正在后台搜索（防止重复触发）
-  int _aiGeneration = 0; // AI 搜索代数：棋盘变动（悔棋/重开）时递增，用于作废过期的搜索结果
+  // ignore: overridden_fields
+  Move? _hintMove; // 支招高亮（推荐走法起/终点），棋盘一变即清零
+
+  /// 玩家执子颜色与 AI 执子颜色：AI 恒为玩家对侧，红方始终先行
+  ChessColor get _humanColor;
+  ChessColor get _aiColor;
+
+  /// 是否残局挑战 / 自摆演练模式
+  bool get _isEndgame;
+  bool get _isCustom;
+
+  /// 残局：玩家执子色（恒为题面先行方）
+  ChessColor get _egPlayerColor;
+
+  /// 对手是否由引擎接管走子（人机局 / 残局偏离正解后）
+  bool get _enginePlaysForOpponent;
+
+  /// 终局裁断与走子后收尾（音效/将军提示），主类实现
+  void _checkGameOver();
+  void _afterMove();
+
+  // —— 棋钟接口（GameClockMixin 实现）——
+  bool get _clockOn;
+  bool get _matchOn;
+  bool get _stepOn;
+  int get _matchRemMsRed;
+  set _matchRemMsRed(int v);
+  int get _matchRemMsBlack;
+  set _matchRemMsBlack(int v);
+  int get _stepRemMs;
+  set _stepRemMs(int v);
+  void _startTicker();
+  void _stopClock();
+  void _reanchorClock();
+
+  /// 棋钟读数（ValueNotifier）：时钟栏局部刷新的数据源；
+  /// 沙盘切换/stateSync 等影响读数的路径需调 _publishClockDisplay 发布
+  // 引用经 mixin 落地实现解析，unused_element 属误报（同下方豁免口径）
+  // ignore: unused_element
+  ValueNotifier<ClockDisplay> get _clockDisplay;
+  void _publishClockDisplay();
+
+  // —— 沙盘接口（GameSandboxMixin 实现）——
+  // 主文件对这些成员的引用经 mixin 落地实现解析，分析器对基类声明的
+  // unused_element 判定属误报，以下同此定点豁免
+  // ignore: unused_element
+  bool get _sandbox;
+  // ignore: unused_element
+  set _sandbox(bool v);
+  // ignore: unused_element
+  int get _sandboxBasePly;
+  ChessColor get _sandboxRealTurn;
+  // ignore: unused_element
+  bool get _sandboxAllowed;
+  void _exitSandbox({bool byTimeout});
+
+  // —— AI 调度接口（GameAiMixin 实现）——
+  bool get _isAiThinking;
+  int get _aiGeneration;
+  set _aiGeneration(int v);
+  bool get _isHintThinking;
+  // ignore: unused_element
+  int get _aiRepeatLimit;
+  void _makeAIMove();
+
+  // —— 残局挑战接口（GameEndgameMixin 实现）——
+  List<EndgameNode> get _egOptions;
+  // ignore: unused_element
+  set _egOptions(List<EndgameNode> v);
+  bool get _egAwaitReply;
+  bool get _egOffBook;
+  bool get _egResearch;
+  // ignore: unused_element
+  void _checkEndgameOver();
+  // ignore: unused_element, unused_element_parameter
+  Future<void> _showEndgameResult({required bool win, String? note});
+  // ignore: unused_element
+  void _undoEndgame();
+  // ignore: unused_element
+  void _resetEndgame();
+
+  // —— 联机接口（GameOnlineMixin 实现）——
+  // ignore: unused_element
+  bool get _waitingOpponentMove;
+  // ignore: unused_element
+  bool get _undoRequested;
+  // ignore: unused_element
+  bool get _opponentUndoPending;
+  // ignore: unused_element
+  bool get _disconnected;
+
+  // —— 结算弹窗（主类实现，各分片终局路径共用）——
+  void _showWinnerDialog(ChessColor winner, {required String reason});
+  void _showDrawDialog({required String reason});
+}
+
+/// 象棋对战页面的状态类：保留核心对局编排（初始化/走子/悔棋/终局裁断/
+/// 结算弹窗/存档/build），棋钟、沙盘、残局、联机、AI 调度已分片至
+/// game/ 下 part 文件的 mixin
+class _ChessGamePageState extends _ChessGamePageBase
+    with
+        GameClockMixin,
+        GameSandboxMixin,
+        GameEndgameMixin,
+        GameOnlineMixin,
+        GameAiMixin {
+  // 核心对局态字段（_board/_initialPieceData/_selectedPoint/_currentTurn/
+  // _isGameOver/_hintMove）在基类 _ChessGamePageBase 中声明，本类直接使用。
+  // 注意 _initialPieceData 不可声明为 late final：initState/续局/重开三处
+  // 都会重新赋值，final 二次写会抛 LateInitializationError
+  //（曾致“再来一局”点击无响应）
   bool _showEvalBar =
       AppSettings.instance.evalBarDefaultOpen; // 初始展开态跟随设置项（默认收起）
-  Move? _hintMove; // 支招高亮（推荐走法起/终点），棋盘一变即清零
-  bool _isHintThinking = false; // 支招搜索进行中（按钮转圈与防重复触发）
 
   /// 本局刚写入历史对局的记录（终局时缓存，供"复盘→在棋盘上复盘"
   /// 跳转回放页作为数据源；与历史页打开同一局完全同源）
   GameRecord? _lastRecord;
-  
-  // —— 联机模式状态（仅 widget.isOnline == true 时生效） ——
-  bool _isHost = true; // 本机是否为 Host（发起方）
-  bool _waitingOpponentMove = false; // 等待对手落子（禁用棋盘交互）
-  bool _undoRequested = false; // 已发出悔棋请求，等待对手回复
-  bool _opponentUndoPending = false; // 对手请求悔棋，等待本机确认
-  bool _disconnected = false; // 对手已断线
+
+  // —— 联机模式状态已迁至 GameOnlineMixin，仅保留本机导航标志 ——
   bool _backToLobby = false; // 终局后回房间再战：dispose 时保留长连接
-  LanServerService get _serverSvc => LanServerService.instance;
-  LanClientService get _clientSvc => LanClientService.instance;
 
-  // —— 棋钟（仅人人对战、非残局时生效；开关与时长在开局瞬间从设置定格，
-  // 局中不随设置页变动）。两套独立限时：对战时长（单边总时长池）与
-  // 单步时长（每步截止），任一先耗尽即该方超时判负。
-  bool _matchOn = false; // 本局是否启用对战时长
-  bool _stepOn = false; // 本局是否启用单步时限
-  int _matchRemMsRed = 0; // 红方剩余总时长（毫秒）
-  int _matchRemMsBlack = 0; // 黑方剩余总时长（毫秒）
-  int _stepLimitMs = 0; // 单步时限（毫秒）
-  int _stepRemMs = 0; // 当前行棋方单步剩余（毫秒）
-  int _lastTickMs = 0; // 上次 tick 的毫秒时间戳（按真实墙钟跨后台扣时的基准）
-  Timer? _clockTimer; // 周期 tick（500ms 刷 UI 与扣时）
-
-  /// 本局棋钟是否激活（任一限时开关开启）
-  bool get _clockOn => _matchOn || _stepOn;
-
-  // —— 沙盘（仅常规对局，从当前实战局面分支推演）：沙盘内双方手动轮走，
-  // 不判终局、不写记录、AI 不介入；退出时逐步 undo 回进入点——undoMove 本就
-  // 回退棋子/被吃子/翻面/局面与长将键历史（无吃子时钟由 history 派生），
-  // 实战态全自动复原。棋钟在沙盘期间照走且恒扣实战行棋方（防借沙盘偷时间），
-  // 任一时钟剩 10 秒自动退出沙盘回实战定夺
-  static const int kSandboxExitMs = 10 * 1000; // 沙盘自动退出线（毫秒）
-  bool _sandbox = false; // 是否处于沙盘推演态
-  int _sandboxBasePly = 0; // 进入沙盘时的实战半步数（退出回退到此）
-  ChessColor _sandboxRealTurn = ChessColor.red; // 进入沙盘时的实战行棋方（棋钟扣时对象）
-
-  /// 沙盘是否可用：残局已有研究模式、暗棋沙盘会泄露暗子、
-  /// 自摆演练局本就可双方手走且无实战态需回退，均不提供
-  bool get _sandboxAllowed =>
-      !_isEndgame && !_isCustom && !_board.isDarkMode;
+  // —— 棋钟字段已迁至 GameClockMixin，沙盘字段已迁至 GameSandboxMixin ——
 
   /// 玩家执子颜色与 AI 执子颜色：AI 恒为玩家对侧，红方始终先行
   /// 残局模式下玩家恒为题面先行方（_egPlayerColor），AI 接管时执其对侧
+  @override
   ChessColor get _humanColor => _isEndgame ? _egPlayerColor : widget.humanColor;
 
+  @override
   ChessColor get _aiColor =>
       _humanColor == ChessColor.red ? ChessColor.black : ChessColor.red;
 
@@ -169,46 +251,27 @@ class _ChessGamePageState extends State<ChessGamePage> {
 
   // —— 残局挑战模式状态（仅 widget.endgame != null 时生效）——
   /// 是否处于残局模式
+  @override
   bool get _isEndgame => widget.endgame != null;
 
   /// 是否处于自摆演练模式（起点由玩家摆好，不记不计时）
+  @override
   bool get _isCustom => widget.startFen != null;
 
-  /// 正解变着树游历态：_egOptions 为当前决策点的可选正解节点集（空 = 已走完）；
-  /// _egSteps 把已走台阶整体入栈（含当时选项集，悔棋时原位还原以支持分支回退）
-  final List<_EgStep> _egSteps = [];
-  List<EndgameNode> _egOptions = const [];
-
-  /// 对手棋谱应着在途窗口：玩家着飞完后再单独成帧提交应着（两着动画不糊在一起），
-  /// 期间屏蔽点击/悔棋；_egReplyGen 代数用于悔棋/重开时作废在途应着
-  bool _egAwaitReply = false;
-  int _egReplyGen = 0;
+  // —— 正解变着树游历态与残局开关字段已迁至 GameEndgameMixin ——
 
   /// 玩家执子色：恒为题面先行方（FEN 行方字段决定红先/黑先）
+  @override
   ChessColor get _egPlayerColor =>
       (widget.endgame?.redTurn ?? true) ? ChessColor.red : ChessColor.black;
 
-  /// 是否已偏离正解线：true 后对手交由 AI 接管，真实下到将死/困毙才分胜负
-  bool _egOffBook = false;
-
-  /// 是否处于研究模式（残局专属开关）：开启后红黑双方均由玩家手动轮走，
-  /// 正解树游历与 AI 接管全部摘除，终局仅提示、不记通关进度；
-  /// 关闭则本题重开回到挑战（研究中任意摆弄后局面已不在正解线上）
-  bool _egResearch = false;
-
   /// 对手是否由引擎接管走子：残局偏离正解后（研究模式开启则摘除），
   /// 或常规人机对战轮到 AI 时
+  @override
   bool get _enginePlaysForOpponent =>
       _isEndgame ? (_egOffBook && !_egResearch) : !widget.isPvP;
 
-  /// 人机局 AI 侧的重复禁走阈值：恒比玩家严——只要会复现本局已出现过的
-  /// （局面+行方+将军）同形即禁（limit=1），逼 AI 主动变着，不再靠长将/长捉
-  /// 刷重复拖死对局；玩家侧仍用设置项阈值。设置项总闸关闭（≤0）时 AI 同关。
-  /// 与 [_makeAIMove]、[_checkGameOver] 的 AI 侧裁断同源，避免走子与裁断阈不一致致 AI 卡死
-  int get _aiRepeatLimit =>
-      AppSettings.instance.perpetualCheckLimit <= 0
-      ? 0
-      : ChessAI.kAiRepeatLimit;
+  // —— AI 重复禁走阈值已迁至 GameAiMixin（_aiRepeatLimit）——
 
   @override
   void initState() {
@@ -327,311 +390,15 @@ class _ChessGamePageState extends State<ChessGamePage> {
     );
   }
 
-  /// 人机对战且玩家执黑（AI 执红先手）时，自动触发 AI 走开局第一步；
-  /// 红方恒先行，故仅在 AI 执红时补这一手，玩家执红时由玩家先走
-  void _maybeTriggerAiOpening() {
-    if (!widget.isPvP && _aiColor == ChessColor.red) {
-      Future.delayed(const Duration(milliseconds: 300), () => _makeAIMove());
-    }
-  }
+  /// 人机开局补触发已迁至 GameAiMixin（_maybeTriggerAiOpening）
 
   // =========================================================================
-  // 棋钟（仅人人对战、非残局）
+  // 棋钟（仅人人对战、非残局）：已迁至 game/game_page_clock.dart
   // =========================================================================
 
-  /// 依设置定格本局棋钟开关并从满时长起算；[redSec]/[blackSec] 为存档续局
-  /// 恢复的双方剩余秒数（null = 新开一局取满时长）。
-  /// 开关只在开局瞬间读取一次：局中改设置不影响本局，仅下一局生效
-  void _initClock({int? redSec, int? blackSec}) {
-    // 棋钟只服务真实人人对战：残局、自摆演练局、人机局全程不计
-    final clockEligible = widget.isPvP && !_isEndgame && !_isCustom;
-    // 联机：棋钟开关与时长以 Host 下发为准（保证两端要么都有钟、要么都无，
-    // 超时判负也对称），不取本机 AppSettings；非联机仍取本机设置
-    final matchOn =
-        clockEligible &&
-        (widget.isOnline
-            ? widget.onlineMatchOn
-            : AppSettings.instance.matchClockEnabled);
-    final stepOn =
-        clockEligible &&
-        (widget.isOnline
-            ? widget.onlineStepOn
-            : AppSettings.instance.stepClockEnabled);
-    final fullMs =
-        (widget.isOnline
-                ? widget.onlineMatchMinutes
-                : AppSettings.instance.matchMinutes) *
-        60 *
-        1000;
-    _matchOn = matchOn;
-    _stepOn = stepOn;
-    if (!_clockOn) {
-      _stopClock();
-      return;
-    }
-    _stepLimitMs =
-        (widget.isOnline
-                ? widget.onlineStepSeconds
-                : AppSettings.instance.stepSeconds) *
-        1000;
-    _matchRemMsRed = redSec != null ? redSec * 1000 : fullMs;
-    _matchRemMsBlack = blackSec != null ? blackSec * 1000 : fullMs;
-    _stepRemMs = _stepLimitMs;
-    _lastTickMs = DateTime.now().millisecondsSinceEpoch;
-    _startTicker();
-  }
-
-  void _startTicker() {
-    _clockTimer?.cancel();
-    _clockTimer = Timer.periodic(
-      const Duration(milliseconds: 500),
-      (_) => _tickClock(),
-    );
-  }
-
-  /// 停钟并清空计时器（终局/重开/销毁/存档关闭时调用，幂等）
-  void _stopClock() {
-    _clockTimer?.cancel();
-    _clockTimer = null;
-  }
-
-  /// 行方切换（落子/悔棋）时重置单步钟并锚定墙钟；对战时长池不受影响。
-  /// 在已有 setState 闭包内调用，不再嵌套 setState
-  void _reanchorClock() {
-    if (!_clockOn) return;
-    _stepRemMs = _stepLimitMs;
-    _lastTickMs = DateTime.now().millisecondsSinceEpoch;
-  }
-
-  /// 周期 tick：按真实墙钟增量扣时（delta 为距上次 tick 的实际毫秒，跨后台
-  /// 挂起会在恢复后首个 tick 一次性扣除，符合棋钟墙钟口径）；命中即超时判负
-  void _tickClock() {
-    if (!mounted || _isGameOver) {
-      _stopClock();
-      return;
-    }
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final delta = now - _lastTickMs;
-    _lastTickMs = now;
-    if (delta <= 0) return;
-    ChessColor? loser;
-    // 沙盘扣时对象：恒扣实战行棋方（沙盘推演视同该玩家思考，另一方钟暂停），
-    // 非沙盘按当前行方
-    final payer = _sandbox ? _sandboxRealTurn : _currentTurn;
-    if (_matchOn) {
-      if (payer == ChessColor.red) {
-        _matchRemMsRed -= delta;
-        if (_matchRemMsRed <= 0) {
-          _matchRemMsRed = 0;
-          loser = ChessColor.red;
-        }
-      } else {
-        _matchRemMsBlack -= delta;
-        if (_matchRemMsBlack <= 0) {
-          _matchRemMsBlack = 0;
-          loser = ChessColor.black;
-        }
-      }
-    }
-    if (loser == null && _stepOn) {
-      _stepRemMs -= delta;
-      if (_stepRemMs <= 0) {
-        _stepRemMs = 0;
-        loser = payer; // 轮到谁没走完谁负
-      }
-    }
-    setState(() {}); // 刷新倒计时显示
-    // 沙盘 10 秒自动退出线：扣时方的总时长或单步钟触线即先退回实战定夺
-    // （0 秒判负照旧）；大后台 delta 一步跨过两线时也先退沙盘再判负，
-    // 保证历史记录不会混入沙盘着法
-    if (_sandbox &&
-        (loser != null ||
-            (_matchOn &&
-                (payer == ChessColor.red ? _matchRemMsRed : _matchRemMsBlack) <=
-                    kSandboxExitMs) ||
-            (_stepOn && _stepRemMs <= kSandboxExitMs))) {
-      _exitSandbox(byTimeout: true);
-    }
-    if (loser != null) {
-      final loserName = loser == ChessColor.red ? '红方' : '黑方';
-      final winner = loser == ChessColor.red
-          ? ChessColor.black
-          : ChessColor.red;
-      _showWinnerDialog(winner, reason: '超时判负！$loserName用时耗尽');
-    }
-  }
-
-  /// 棋钟剩余毫秒 → mm:ss（向上取整，避免残秒显示为 0:00 造成已超时错觉）
-  String _fmtClock(int ms) {
-    final totalSec = (ms <= 0 ? 0 : (ms / 1000).ceil());
-    return '${totalSec ~/ 60}:${(totalSec % 60).toString().padLeft(2, '0')}';
-  }
-
-  /// 顶部棋钟栏（仅 _clockOn 时渲染）：左右分列红/黑双方，当前行方高亮；
-  /// 开对战时长显本方剩余总时长，开单步时长额外在当前行方旁显单步倒计时
-  Widget _buildClockBar() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      color: Colors.brown.shade50,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          _buildClockChip(ChessColor.red),
-          _buildClockChip(ChessColor.black),
-        ],
-      ),
-    );
-  }
-
-  /// 单侧棋钟卡片：[color] 阵营；当前扣时方描边高亮（沙盘中为实战行棋方，
-  /// 非沙盘的当前行方），临低时限变红警示
-  Widget _buildClockChip(ChessColor color) {
-    final payer = _sandbox ? _sandboxRealTurn : _currentTurn;
-    final isMover = !_isGameOver && payer == color;
-    final baseCol = color == ChessColor.red ? Colors.red : Colors.black87;
-    final name = color == ChessColor.red ? '红方' : '黑方';
-    final matchMs = color == ChessColor.red ? _matchRemMsRed : _matchRemMsBlack;
-
-    final texts = <Widget>[
-      Text(
-        name,
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.bold,
-          color: baseCol,
-        ),
-      ),
-      const SizedBox(width: 8),
-    ];
-    if (_matchOn) {
-      final low = matchMs <= 30 * 1000;
-      texts.add(
-        Text(
-          _fmtClock(matchMs),
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-            color: low ? Colors.redAccent : baseCol,
-          ),
-        ),
-      );
-    }
-    if (_stepOn && isMover) {
-      final lowStep = _stepRemMs <= 10 * 1000;
-      if (_matchOn) texts.add(const SizedBox(width: 8));
-      texts.add(
-        Text(
-          _matchOn ? '步 ${_fmtClock(_stepRemMs)}' : _fmtClock(_stepRemMs),
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: lowStep ? Colors.redAccent : Colors.brown.shade700,
-          ),
-        ),
-      );
-    } else if (_stepOn && !_matchOn) {
-      // 仅开单步时非行方无倒计时可显，占位保持两侧对齐
-      texts.add(Text('—', style: TextStyle(fontSize: 18, color: baseCol)));
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      decoration: BoxDecoration(
-        color: isMover ? Colors.white.withValues(alpha: 0.55) : null,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: isMover ? baseCol : Colors.transparent,
-          width: 1.5,
-        ),
-      ),
-      child: Row(mainAxisSize: MainAxisSize.min, children: texts),
-    );
-  }
-
-  /// 进入沙盘：记录实战基点与行棋方，作废在途 AI 搜索；棋钟不停（继续扣
-  /// 实战行棋方），临 10 秒线内不开沙盘——开了下个 tick 就会被自动退出
-  void _enterSandbox() {
-    if (_sandbox || _isGameOver || !_sandboxAllowed) return;
-    if (_isAiThinking || _isHintThinking) return; // 在途搜索中不进，状态不稳定
-    if (_clockOn) {
-      final rem = _currentTurn == ChessColor.red
-          ? _matchRemMsRed
-          : _matchRemMsBlack;
-      if ((_matchOn && rem <= kSandboxExitMs) ||
-          (_stepOn && _stepRemMs <= kSandboxExitMs)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('棋钟仅剩 10 秒内，来不及开沙盘了'),
-            duration: Duration(seconds: 2),
-          ),
-        );
-        return;
-      }
-    }
-    _aiGeneration++; // 作废在途 AI 搜索，退沙盘后轮到 AI 时补触发
-    setState(() {
-      _sandbox = true;
-      _sandboxBasePly = _board.history.length;
-      _sandboxRealTurn = _currentTurn;
-      _selectedPoint = null;
-      _hintMove = null;
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          _clockOn
-              ? '沙盘推演：双方手走不记实战结果，棋钟照走扣${_sandboxRealTurn == ChessColor.red ? '红方'
-                          : '黑方'}，剩 10 秒自动退出'
-              : '沙盘推演：双方手走，退出时自动恢复实战局面',
-        ),
-        duration: const Duration(seconds: 3),
-      ),
-    );
-  }
-
-  /// 退出沙盘：逐条 undo 回退推演着法至进入点（实战态含长将键历史自动复原），
-  /// 行方交还实战方；单步钟不重置——沙盘期间一直在扣实战行棋方的时间；
-  /// [byTimeout] 为棋钟触线自动退出，额外提示回归实战
-  void _exitSandbox({bool byTimeout = false}) {
-    if (!_sandbox) return;
-    _aiGeneration++;
-    setState(() {
-      while (_board.history.length > _sandboxBasePly) {
-        _board.undoMove();
-      }
-      _sandbox = false;
-      _selectedPoint = null;
-      _hintMove = null;
-      _currentTurn = _sandboxRealTurn;
-    });
-    if (byTimeout) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('棋钟仅剩 10 秒：已自动退出沙盘，回实战定夺！'),
-          duration: Duration(seconds: 3),
-        ),
-      );
-    }
-    // 退出后实战恰轮到 AI（进入时被打断或未走）则补触发一手
-    if (!_isGameOver && _enginePlaysForOpponent && _currentTurn == _aiColor) {
-      Future.delayed(const Duration(milliseconds: 300), () => _makeAIMove());
-    }
-  }
-
-  /// 沙盘内走子后仅提示将死/困毙（不判终局不写记录），由推演者自行悔棋
-  /// 或继续摆弄，退沙盘回实战
-  void _sandboxNotifyMate() {
-    if (!_board.isCheckmated(_currentTurn)) return;
-    final loserName = _currentTurn == ChessColor.red ? '红方' : '黑方';
-    final mate = _board.isKingInCheck(_currentTurn);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('沙盘：$loserName${mate ? '被将死' : '被困毙'}（仅推演，不计实战）'),
-        duration: const Duration(seconds: 2),
-      ),
-    );
-  }
+  // =========================================================================
+  // 沙盘推演：已迁至 game/game_page_sandbox.dart
+  // =========================================================================
 
   @override
   void dispose() {
@@ -652,6 +419,7 @@ class _ChessGamePageState extends State<ChessGamePage> {
   /// 检查游戏是否结束并弹出胜负对话框
   /// 判定顺序：将/帅被吃 → 暗棋自曝判定 → 将帅照面 → 绝杀/困毙
   /// → 重复禁走裁断（掏空判负/判和）→ 60 回合（120 半步）无吃子判和
+  @override
   void _checkGameOver() {
     // 残局走真实终局判定（不写对局记录、走专属结算弹窗）
     if (_isEndgame) {
@@ -785,6 +553,7 @@ class _ChessGamePageState extends State<ChessGamePage> {
   /// 右上角×仅关闭弹窗回棋盘（终局态保留），便于没注意到被将杀时
   /// 查看盘面并通过悔棋复活本局（见 _undo 的终局复活分支）
   /// [winner] 获胜方颜色，[reason] 胜利原因说明
+  @override
   void _showWinnerDialog(ChessColor winner, {required String reason}) {
     _stopClock(); // 终局停钟（超时路径已由 tick 触发，此处幂等）
     _isGameOver = true;
@@ -881,6 +650,7 @@ class _ChessGamePageState extends State<ChessGamePage> {
 
   /// 弹出和棋结算对话框：无胜方，同样写历史记录（isDraw）并提供“再来一局”；
   /// 右上角×仅关窗回棋盘（终局态保留，可悔棋复活），与胜负结算窗同构
+  @override
   void _showDrawDialog({required String reason}) {
     _stopClock(); // 终局停钟
     _isGameOver = true;
@@ -1108,477 +878,8 @@ class _ChessGamePageState extends State<ChessGamePage> {
   }
 
   // =========================================================================
-  // 残局挑战模式
+  // 残局挑战模式：已迁至 game/game_page_endgame.dart
   // =========================================================================
-
-  /// 残局专属单击处理（仅在尚未偏离正解时进入）：选子/改选与常规一致，
-  /// 落子命中变着树当前决策点的任一分支正解则提交并自动走主变对手应着
-  /// （分帧落地、各走各的飞行动画），应着为空即叶节点杀着、即时通关；
-  /// 落子为合法但非正解时不再拒绝，而是接受该着、置 _egOffBook 切换到 AI
-  /// 执对手接管，从此进入真实对局
-  void _handleEndgameTap(int row, int col) {
-    // 未选中：仅选中先行方（玩家）棋子
-    if (_selectedPoint == null) {
-      final p = _board.pieces[row][col];
-      if (p != null && p.color == _egPlayerColor) {
-        setState(() => _selectedPoint = Point<int>(row, col));
-      }
-      return;
-    }
-
-    final fr = _selectedPoint!.x;
-    final fc = _selectedPoint!.y;
-
-    // 点已选之子 → 取消选中
-    if (fr == row && fc == col) {
-      setState(() => _selectedPoint = null);
-      return;
-    }
-
-    final target = Point<int>(row, col);
-    if (_board.getSafeLegalMoves(fr, fc).contains(target)) {
-      // 比对变着树：落点属于当前决策点任一正解分支即命中棋谱
-      final iccs = moveToIccs(Move(from: Point<int>(fr, fc), to: target));
-      EndgameNode? hit;
-      for (final n in _egOptions) {
-        if (n.move == iccs) {
-          hit = n;
-          break;
-        }
-      }
-      if (hit != null) {
-        final player = hit; // 非空拷贝：setState 闭包捕获不参与流类型提升
-        // 对手应着取命中节点首子（主变）；无子即本着为终局叶——胜题为杀着、
-        // 和题为谱末着（均即时通关）
-        final opp = player.children.isEmpty ? null : player.children.first;
-        setState(() {
-          _board.makeMove(fr, fc, row, col); // 玩家正解着
-          _selectedPoint = null;
-          _hintMove = null;
-          _egSteps.add((options: _egOptions, player: player, opp: opp));
-          if (opp == null) {
-            // 叶节点终着（胜题杀着/和题谱末着）落地 → 即时通关
-            _isGameOver = true;
-            _egOptions = const [];
-          } else {
-            // 下一决策点 = 对手应着之下的玩家选项集（可多路分支）；
-            // 应着延至下一帧提交，两着飞行动画不糊在同一帧
-            _egOptions = opp.children;
-            _egAwaitReply = true;
-          }
-        });
-        _playEndgameMoveSound();
-        if (opp == null) {
-          SoundService.playCheckmate();
-          _showEndgameResult(win: true);
-        } else {
-          _applyEndgameReply(opp);
-        }
-        return;
-      }
-      // 合法但偏离正解：接受这着棋，置 _egOffBook 切换 AI 执对手接管，
-      // 从此进入真实对局（玩家仍走 _egPlayerColor，AI 走对侧直到一方被将死）
-      setState(() {
-        _board.makeMove(fr, fc, row, col);
-        _selectedPoint = null;
-        _hintMove = null;
-        _egOffBook = true;
-        _currentTurn = _currentTurn == ChessColor.red
-            ? ChessColor.black
-            : ChessColor.red;
-        _checkGameOver(); // 残局感知：偏离着法若意外将死对手即判胜
-        _afterMove();
-      });
-      if (!_isGameOver && _currentTurn == _aiColor) {
-        Future.delayed(const Duration(milliseconds: 300), () => _makeAIMove());
-      }
-      return;
-    }
-
-    // 非合法落点：点己方可走之子则改选，其余取消选中
-    final clickedPiece = _board.pieces[row][col];
-    setState(() {
-      if (clickedPiece != null && clickedPiece.color == _egPlayerColor) {
-        _selectedPoint = Point<int>(row, col);
-      } else {
-        _selectedPoint = null;
-      }
-    });
-  }
-
-  /// 残局走子音效：末子吃子则吃子音，否则走子音（通关音效在调用处另发）
-  void _playEndgameMoveSound() {
-    if (_board.history.last.eatenPiece != null) {
-      SoundService.playCapture();
-    } else {
-      SoundService.playMove();
-    }
-  }
-
-  /// 对手棋谱应着的分帧提交：等玩家那着 _ArcMover 飞完（约 450ms）后另起
-  /// setState，应着自然获得自己的飞行动画；悔棋/重开递增代数作废在途应着。
-  /// 应着自身为叶（无子）仅可能出现在和局题（谱末着由对手走出），落地即通关
-  void _applyEndgameReply(EndgameNode opp) {
-    final gen = ++_egReplyGen;
-    final mv = iccsToMove(opp.move);
-    Future.delayed(const Duration(milliseconds: 450), () {
-      if (!mounted || gen != _egReplyGen || !_egAwaitReply) return;
-      setState(() {
-        _board.makeMove(mv.from.x, mv.from.y, mv.to.x, mv.to.y);
-        _egAwaitReply = false;
-        if (opp.children.isEmpty) {
-          _isGameOver = true;
-          _egOptions = const [];
-        }
-      });
-      _playEndgameMoveSound();
-      if (opp.children.isEmpty) _showEndgameResult(win: true);
-    });
-  }
-
-  /// 残局真实终局判定（偏离正解进入 AI 对局后）：任一方被将死/困毙即结算，
-  /// 其后接重复裁断与 60 回合时钟（口径同常规局，但和棋=未通关不写记录）；
-  /// 正解线内不裁断（棋谱短线不循环）
-  void _checkEndgameOver() {
-    if (_isGameOver) return;
-    // 研究模式：仅将死/困毙提示收尾（不记通关不进下一题），
-    // 重复循环与无吃子时钟不裁断——研究时允许随意回环摆弄
-    if (_egResearch) {
-      if (_board.isCheckmated(_currentTurn)) {
-        _isGameOver = true;
-        _showResearchResult();
-      }
-      return;
-    }
-    if (_board.isCheckmated(_currentTurn)) {
-      _isGameOver = true;
-      _showEndgameResult(win: _currentTurn != _egPlayerColor);
-      return;
-    }
-    if (!_egOffBook) return;
-    // 重复禁走裁断（口径同常规局）：被将方应将豁免、不在此裁；未被将的行棋方
-    // 被掏空时——禁集含将→循环带将变不出，行棋方（犯方）判负；全非将→不变作和，本局未通关
-    final verdict = ChessAI.repetitionVerdict(
-      _board,
-      _currentTurn,
-      AppSettings.instance.perpetualCheckLimit,
-    );
-    if (verdict != RepetitionVerdict.playing) {
-      _isGameOver = true;
-      if (verdict == RepetitionVerdict.moverLoss) {
-        final loserName = _currentTurn == ChessColor.red ? '红方' : '黑方';
-        _showEndgameResult(
-          win: _currentTurn != _egPlayerColor,
-          note: '长将禁走不变，$loserName判负！',
-        );
-      } else {
-        _showEndgameResult(win: false, note: '重复局面双方不变作和，本局未通关');
-      }
-      return;
-    }
-    if (_board.noCapturePlies >= ChessBoard.kDrawNoCapturePlies) {
-      _isGameOver = true;
-      _showEndgameResult(win: false, note: '连续 60 步无吃子判和，本局未通关');
-    }
-  }
-
-  /// 残局结算弹窗：[win] 为真记录通关进度并给“下一题”（和局题走完亦走此路径，
-  /// 标题改「妙和达成」）；为假仅给“重玩本题”；
-  /// [note] 为裁断类结算（和棋/认输/长将判负）的原因副标题，替代默认反杀文案；
-  /// 裁断和棋与认输均不记通关（win=false 路径天然不写 markCleared）
-  /// 通关进度与“下一题”均限定在本分类（widget.endgameCollectionId）内
-  Future<void> _showEndgameResult({required bool win, String? note}) async {
-    final puzzle = widget.endgame!;
-    final cid = widget.endgameCollectionId;
-    final svc = EndgameService.instance;
-    if (win) svc.markCleared(cid, puzzle.id);
-    // 同分类内下一道未通关题；全部通关则无“下一题”
-    final next = win ? svc.nextUnclearedIn(cid, puzzle.id) : null;
-    final hasNext = next != null;
-    final action = await showDialog<String>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogCtx) => AlertDialog(
-        title: Stack(
-          alignment: Alignment.center,
-          children: [
-            Text(
-              win
-                  ? (puzzle.drawPuzzle ? '妙和达成 · 通关！' : '通关！')
-                  : (note == null ? '挑战失败' : '终局裁断'),
-            ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: IconButton(
-                icon: const Icon(Icons.close, size: 22),
-                tooltip: '关闭（回到棋盘）',
-                onPressed: () => Navigator.of(dialogCtx).pop(),
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              puzzle.title,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              note ??
-                  (win
-                      ? '本集已通关 ${svc.clearedIn(cid)} / ${svc.totalIn(cid)}'
-                      : '偏离正解后被反杀，回看正解再战～'),
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, color: Colors.grey.shade700),
-            ),
-          ],
-        ),
-        actionsAlignment: MainAxisAlignment.center,
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.of(dialogCtx).pop();
-              _resetEndgame();
-            },
-            child: const Text('重玩本题'),
-          ),
-          if (win && hasNext)
-            ElevatedButton(
-              onPressed: () => Navigator.of(dialogCtx).pop('next'),
-              child: const Text('下一题'),
-            ),
-        ],
-      ),
-    );
-    // 选了“下一题”：用新对局替换当前（旧）对局页而非压栈——
-    // 否则在新一局点返回会退回上一局，替换后返回直达选题页
-    if (action == 'next' && next != null && mounted) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(
-          builder: (_) => ChessGamePage(
-            isPvP: true,
-            endgame: next,
-            endgameCollectionId: cid,
-          ),
-        ),
-      );
-    }
-  }
-
-  /// 残局研究模式开关：开启后棋谱与 AI 全部摘除，红黑双方改由玩家手动轮走
-  /// （作废旧在途 AI 搜索与对手在途棋谱应着）；研究中局面不再在正解线上，
-  /// 无法携局续挑，故关闭时确认后本题重开；终局态也允许开启，从终局继续摆弄
-  Future<void> _toggleResearch() async {
-    if (_egResearch) {
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('退出研究'),
-          content: const Text('退出研究将把本题重开，回到挑战模式。继续？'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('继续研究'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('退出研究'),
-            ),
-          ],
-        ),
-      );
-      if (ok != true || !mounted) return;
-      setState(() => _egResearch = false);
-      _resetEndgame();
-      return;
-    }
-    setState(() {
-      _aiGeneration++; // 作废在途的 AI 接管搜索
-      _egReplyGen++; // 作废在途的对手棋谱应着
-      _egAwaitReply = false;
-      // 正解线内 _currentTurn 恒停在先行方不随应着翻转，
-      // 改按实际末手走子方反推研究方的行棋方（吃子后终点子即末手之子）
-      if (_board.history.isNotEmpty) {
-        final mv = _board.history.last.move;
-        final mover = _board.pieces[mv.to.x][mv.to.y]?.color;
-        if (mover != null) {
-          _currentTurn = mover == ChessColor.red
-              ? ChessColor.black
-              : ChessColor.red;
-        }
-      }
-      _egResearch = true;
-      _isGameOver = false; // 关掉结算窗后也可开启：从终局/当前局继续探索
-      _selectedPoint = null;
-      _hintMove = null;
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('研究模式：双方由你轮走，棋谱与 AI 已摘除（不记通关）'),
-        duration: Duration(seconds: 2),
-      ),
-    );
-  }
-
-  /// 研究模式终局窗：仅报终局结果，不记通关、无“下一题”；
-  /// 「重开本题」保持研究直接重摆，「退出并重开」复位挑战态；
-  /// 右上角×仅关窗回棋盘（终局态保留，悔一步复活继续摆弄）
-  void _showResearchResult() {
-    final loserName = _currentTurn == ChessColor.red ? '红方' : '黑方';
-    // 区分绝杀/困毙文案（口径同挑战：无路可走即负，被将为杀、未被将为困毙）
-    final reason = _board.isKingInCheck(_currentTurn)
-        ? '$loserName被绝杀，无路可走！'
-        : '$loserName被困毙，无路可走！';
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: Stack(
-          alignment: Alignment.center,
-          children: [
-            const Text('终局 · 研究'),
-            Align(
-              alignment: Alignment.centerRight,
-              child: IconButton(
-                icon: const Icon(Icons.close, size: 22),
-                tooltip: '关闭（回到棋盘，可悔棋复活）',
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              reason,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '研究模式不记通关',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, color: Colors.grey.shade700),
-            ),
-          ],
-        ),
-        actionsAlignment: MainAxisAlignment.center,
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.of(context).pop();
-              setState(() => _egResearch = false);
-              _resetEndgame();
-            },
-            child: const Text('退出并重开'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.of(context).pop();
-              _resetEndgame(); // 保持研究模式，重摆本题
-            },
-            child: const Text('重摆本题'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 残局悔棋：
-  /// - 研究模式：同人人局逐步回退 1 手；撤回题面起点（空局）时自动退出研究、
-  ///   复位挑战（棋谱游历态归零）
-  /// - 正解线内（未偏离）：撤销上一台阶（玩家正解着 + 对手棋谱应着共 2 步）回到
-  ///   上一个待决策点；若末着为叶节点杀着（无对手应着）则仅撤 1 步复活；
-  ///   对手应着在途窗口内禁止悔棋
-  /// - 已偏离（AI 接管）：按真实对局悔棋，轮到玩家时撤 2 步（AI+玩家），
-  ///   回到空局则自动恢复正解模式；AI 搜索中禁止悔棋
-  void _undoEndgame() {
-    if (_egResearch) {
-      _aiGeneration++; // 防护：若有残留 AI 搜索在途即作废
-      setState(() {
-        _hintMove = null;
-        _isGameOver = false;
-        _board.undoMove(); // 入口已保证非空局，逐步回退 1 手
-        _selectedPoint = null;
-        // 全程严格红黑交替自题面先行方起算：按剩余手数奇偶还原行方
-        _currentTurn = _board.history.length.isEven
-            ? _egPlayerColor
-            : (_egPlayerColor == ChessColor.red
-                  ? ChessColor.black
-                  : ChessColor.red);
-        if (_board.history.isEmpty) {
-          _egResearch = false;
-          _egOffBook = false;
-          _egSteps.clear();
-          _egOptions = widget.endgame!.solution;
-        }
-      });
-      return;
-    }
-    if (_egOffBook) {
-      if (_isAiThinking) return; // AI 搜索中不可悔
-      _aiGeneration++; // 作废在途搜索结果
-      setState(() {
-        _hintMove = null;
-        _isGameOver = false;
-        final steps =
-            (_currentTurn == _egPlayerColor && _board.history.length >= 2)
-            ? 2
-            : 1;
-        for (int i = 0; i < steps; i++) {
-          if (_board.history.isNotEmpty) _board.undoMove();
-        }
-        // 退回题面起点则恢复正解模式（变着树游历态同步复位），重新按棋谱比对
-        if (_board.history.isEmpty) {
-          _egOffBook = false;
-          _egSteps.clear();
-          _egOptions = widget.endgame!.solution;
-        }
-        _selectedPoint = null;
-        _currentTurn = _board.history.length.isEven
-            ? _egPlayerColor
-            : (_egPlayerColor == ChessColor.red
-                  ? ChessColor.black
-                  : ChessColor.red);
-      });
-      return;
-    }
-    // 正解线内：整体回退一个台阶，还原该决策点选项集（分支回退后重选他路正解仍可用）；
-    // 末着为叶节点杀着（无应着）时仅撤 1 步复活
-    if (_egAwaitReply) return; // 对手应着在途，悔棋禁手
-    if (_egSteps.isEmpty) return; // 已在题面起点
-    final last = _egSteps.removeLast();
-    setState(() {
-      _hintMove = null;
-      _isGameOver = false;
-      _board.undoMove();
-      if (last.opp != null) _board.undoMove(); // 有对手应着时再撤玩家正解着
-      _egOptions = last.options;
-      _selectedPoint = null;
-      _currentTurn = _egPlayerColor;
-    });
-  }
-
-  /// 残局重开：就地复位盘面到题面 FEN、清空变着树游历态/偏离态与选中/终局态
-  void _resetEndgame() {
-    _aiGeneration++; // 作废 AI 正在思考中的搜索结果
-    _egReplyGen++; // 作废在途的对手棋谱应着
-    setState(() {
-      fillBoardFromFen(_board, widget.endgame!.fen);
-      _egSteps.clear();
-      _egOptions = widget.endgame!.solution;
-      _egAwaitReply = false;
-      _egOffBook = false;
-      _selectedPoint = null;
-      _hintMove = null;
-      _currentTurn = _egPlayerColor;
-      _isGameOver = false;
-    });
-  }
 
   /// 测试专用：向当前棋盘注入题盘并复位对局态，
   /// 供结算弹窗等终局场景回归测试构造指定局面（生产代码不调用）
@@ -1646,6 +947,7 @@ class _ChessGamePageState extends State<ChessGamePage> {
   }
 
   /// 走子后播放对应的音效
+  @override
   void _afterMove() {
     final lastRecord = _board.history.last;
 
@@ -1663,393 +965,8 @@ class _ChessGamePageState extends State<ChessGamePage> {
   }
 
   // =========================================================================
-  // 联机模式（局域网 P2P）
+  // 联机模式（局域网 P2P）：已迁至 game/game_page_online.dart
   // =========================================================================
-
-  /// 注册网络回调（在 initState 中调用）
-  void _setupOnlineListeners() {
-    // 确定本机角色：由 lobby_page 通过全局服务状态判断
-    _isHost = _serverSvc.isConnected;
-    // 注册消息回调
-    if (_isHost) {
-      _serverSvc.onMessage = _onOnlineMessage;
-      _serverSvc.onDisconnected = _onOnlineDisconnected;
-      // 接管连接建立回调：跳转前挂在 lobby_page 的 onConnected 指向已销毁的
-      // State，断线重连时触发即崩溃，必须在此改绑对局页自身
-      _serverSvc.onConnected = _onOnlineReconnected;
-    } else {
-      _clientSvc.onMessage = _onOnlineMessage;
-      _clientSvc.onDisconnected = _onOnlineDisconnected;
-      _clientSvc.onConnected = _onOnlineReconnected;
-      // 接管握手回调：重连时 Host 会再发一次 handshake，避免打到已销毁的 lobby
-      _clientSvc.onHandshake = (_) {};
-    }
-    // 联机模式等待对手先手（如果当前不是自己的轮次）
-    if (_currentTurn != widget.humanColor) {
-      _waitingOpponentMove = true;
-    }
-  }
-
-  /// 清理网络回调（在 dispose 中调用）
-  void _teardownOnlineListeners() {
-    if (_isHost) {
-      _serverSvc.onMessage = null;
-      _serverSvc.onDisconnected = null;
-      _serverSvc.onConnected = null;
-    } else {
-      _clientSvc.onMessage = null;
-      _clientSvc.onDisconnected = null;
-      _clientSvc.onConnected = null;
-      _clientSvc.onHandshake = null;
-    }
-  }
-
-  /// 向网络发送一步着法
-  void _sendOnlineMove(int fromRow, int fromCol, int toRow, int toCol) {
-    final iccs = moveToIccs(
-      Move(from: Point<int>(fromRow, fromCol), to: Point<int>(toRow, toCol)),
-    );
-    if (_isHost) {
-      _serverSvc.sendMove(iccs);
-    } else {
-      _clientSvc.sendMove(iccs);
-    }
-    _waitingOpponentMove = true;
-  }
-
-  /// 断线重连成功：Host 作为盘面权威，立即向对方全量同步当前状态；
-  /// Guest 侧不主动发（重连后由 _clientSvc.onConnected 触发本函数但 _isHost=false，
-  /// 直接返回），等 Host 的 stateSync 到达后在 _applyStateSync 中复位断线态
-  void _onOnlineReconnected() {
-    if (!mounted) return;
-    if (_isHost) {
-      _broadcastStateSync();
-    }
-  }
-
-  /// 组装并广播全量状态（发送方为盘面权威）：开局快照 + 完整着法序列 + 棋钟 + 行方
-  void _broadcastStateSync() {
-    final flat = <int>[];
-    for (final rec in _board.history) {
-      final m = rec.move;
-      flat.addAll([m.from.x, m.from.y, m.to.x, m.to.y]);
-    }
-    if (_isHost) {
-      _serverSvc.sendStateSync(
-        layout: _initialPieceData,
-        moves: flat,
-        redMs: _matchRemMsRed,
-        blackMs: _matchRemMsBlack,
-        stepMs: _stepRemMs,
-        redTurn: _currentTurn == ChessColor.red,
-      );
-    } else {
-      _clientSvc.sendStateSync(
-        layout: _initialPieceData,
-        moves: flat,
-        redMs: _matchRemMsRed,
-        blackMs: _matchRemMsBlack,
-        stepMs: _stepRemMs,
-        redTurn: _currentTurn == ChessColor.red,
-      );
-    }
-  }
-
-  /// 收到对方全量同步：以发送方为权威重建盘面与棋钟，并解除断线/等待/悔棋锁。
-  /// 版本不符或载荷残缺时忽略（保持本机态），避免按错误数据起盘
-  void _applyStateSync(Map<String, dynamic> payload) {
-    final proto = (payload['protocol'] as num?)?.toInt() ?? 0;
-    final layout = (payload['layout'] as List?)?.cast<int>();
-    final moves = (payload['moves'] as List?)?.cast<int>();
-    if (proto != LanServerService.kProtocolVersion ||
-        layout == null ||
-        layout.length != 360 ||
-        moves == null ||
-        moves.length % 4 != 0) {
-      debugPrint('Online: stateSync rejected (proto=$proto)');
-      return;
-    }
-    // 从开局快照重建，逐步 makeMove 复原全程（吃子区/翻面/长将键历史随
-    // makeMove 同步重建，与 _resumeFromRecord 同源）
-    final rebuilt = ChessBoard.fromSnapshot(
-      mode: _board.mode,
-      pieceData: layout,
-      recentMoveData: const [-1, -1, -1, -1, -1, -1, -1, -1],
-      positionKeys: const [],
-    );
-    for (int i = 0; i + 3 < moves.length; i += 4) {
-      rebuilt.makeMove(moves[i], moves[i + 1], moves[i + 2], moves[i + 3]);
-    }
-    setState(() {
-      _board = rebuilt;
-      _initialPieceData = List<int>.from(layout);
-      _currentTurn = payload['redTurn'] == true
-          ? ChessColor.red
-          : ChessColor.black;
-      _waitingOpponentMove = _currentTurn != widget.humanColor;
-      _disconnected = false;
-      _undoRequested = false;
-      _opponentUndoPending = false;
-      _hintMove = null;
-      _selectedPoint = null;
-      _isGameOver = false;
-      if (_clockOn) {
-        _matchRemMsRed =
-            (payload['redMs'] as num?)?.toInt() ?? _matchRemMsRed;
-        _matchRemMsBlack =
-            (payload['blackMs'] as num?)?.toInt() ?? _matchRemMsBlack;
-        _reanchorClock();
-        _stepRemMs = (payload['stepMs'] as num?)?.toInt() ?? _stepRemMs;
-        _startTicker();
-      }
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已与对手同步局面')),
-    );
-  }
-
-  /// 收到网络消息的统一处理入口
-  void _onOnlineMessage(LanMessage msg) {
-    if (!mounted) return;
-    switch (msg.type) {
-      case LanMsgType.move:
-        _applyOpponentMove(msg.payload['iccs'] as String? ?? '');
-        break;
-      case LanMsgType.resign:
-        _onOpponentResign();
-        break;
-      case LanMsgType.drawOffer:
-        _onOpponentDrawOffer();
-        break;
-      case LanMsgType.drawAccept:
-        _showDrawDialog(reason: '对手接受求和');
-        break;
-      case LanMsgType.drawReject:
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('对手拒绝和棋')),
-        );
-        break;
-      case LanMsgType.undoRequest:
-        _onOpponentUndoRequest(msg.payload['plyCount'] as int? ?? 1);
-        break;
-      case LanMsgType.undoAccept:
-        _onUndoAccepted();
-        break;
-      case LanMsgType.undoReject:
-        _onUndoRejected();
-        break;
-      case LanMsgType.stateSync:
-        _applyStateSync(msg.payload);
-        break;
-      case LanMsgType.error:
-        final reason = msg.payload['reason'] as String? ?? '未知错误';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('网络错误：$reason'), backgroundColor: Colors.red.shade700),
-        );
-        break;
-      default:
-        break;
-    }
-  }
-
-  /// 应用对手的着法（从网络接收）
-  void _applyOpponentMove(String iccs) {
-    if (iccs.length != 4) return;
-    try {
-      final move = iccsToMove(iccs);
-      final fr = move.from.x, fc = move.from.y;
-      final tr = move.to.x, tc = move.to.y;
-      // 服务端校验：着法必须合法
-      if (!_board.isValidMove(fr, fc, tr, tc)) {
-        debugPrint('Online: illegal opponent move $iccs, ignored');
-        return;
-      }
-      setState(() {
-        _board.makeMove(fr, fc, tr, tc);
-        _currentTurn = _currentTurn == ChessColor.red
-            ? ChessColor.black
-            : ChessColor.red;
-        _waitingOpponentMove = false;
-        _reanchorClock();
-        _checkGameOver();
-        _afterMove();
-      });
-    } catch (e) {
-      debugPrint('Online: failed to parse move "$iccs": $e');
-    }
-  }
-
-  /// 对手认输
-  void _onOpponentResign() {
-    if (_isGameOver) return;
-    final winner = widget.humanColor;
-    _showWinnerDialog(winner, reason: '对手认输！');
-  }
-
-  /// 收到对手求和，弹窗让本机玩家决定
-  void _onOpponentDrawOffer() {
-    if (_isGameOver) return;
-    showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('对手求和'),
-        content: const Text('对方提议和棋，是否同意？'),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.of(ctx).pop(false);
-              if (_isHost) {
-                _serverSvc.sendDrawReject();
-              } else {
-                _clientSvc.sendDrawReject();
-              }
-            },
-            child: const Text('拒绝'),
-          ),
-          FilledButton(
-            onPressed: () {
-              Navigator.of(ctx).pop(true);
-              if (_isHost) {
-                _serverSvc.sendDrawAccept();
-              } else {
-                _clientSvc.sendDrawAccept();
-              }
-              _showDrawDialog(reason: '双方同意和棋');
-            },
-            child: const Text('同意和棋'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 收到对手悔棋请求，弹窗让本机玩家决定（终局态也可同意——悔棋复活）
-  void _onOpponentUndoRequest(int plyCount) {
-    if (_disconnected || _opponentUndoPending) return;
-    _opponentUndoPending = true;
-    showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('对手请求悔棋'),
-        content: Text('对方希望悔回 $plyCount 步，是否同意？'),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.of(ctx).pop(false);
-              _opponentUndoPending = false;
-              if (_isHost) {
-                _serverSvc.sendUndoReject();
-              } else {
-                _clientSvc.sendUndoReject();
-              }
-            },
-            child: const Text('拒绝'),
-          ),
-          FilledButton(
-            onPressed: () {
-              Navigator.of(ctx).pop(true);
-              _opponentUndoPending = false;
-              if (_isHost) {
-                _serverSvc.sendUndoAccept();
-              } else {
-                _clientSvc.sendUndoAccept();
-              }
-              // 执行悔棋
-              _doOnlineUndo(plyCount);
-            },
-            child: const Text('同意悔棋'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 联机模式悔棋：发送悔棋请求给对手，等待确认
-  void _requestOnlineUndo() {
-    // 终局态也可发起：与本地人人一致，同意后悔回最后一手复活本局
-    if (_undoRequested) return;
-    setState(() => _undoRequested = true);
-    if (_isHost) {
-      _serverSvc.sendUndoRequest();
-    } else {
-      _clientSvc.sendUndoRequest();
-    }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('悔棋请求已发送，等待对手确认...')),
-    );
-  }
-
-  /// 对手同意悔棋
-  void _onUndoAccepted() {
-    if (!mounted) return;
-    setState(() => _undoRequested = false);
-    // 与本地人人对战一致：恒回退 1 个半着（撤回盘面最后一手）
-    _doOnlineUndo(1);
-    // 悔棋竞态兜底：发起方以本机终态为准广播全量同步，校正双方盘面
-    // （若对手在请求在途时恰好落子，其本地回退会与本机差一手，此处拉齐）
-    _broadcastStateSync();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('对手同意悔棋')),
-    );
-  }
-
-  /// 对手拒绝悔棋
-  void _onUndoRejected() {
-    if (!mounted) return;
-    setState(() => _undoRequested = false);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('对手拒绝悔棋')),
-    );
-  }
-
-  /// 执行联机悔棋（回退 [plyCount] 步，现行语义恒 1 步）；
-  /// 终局态一并复活：清胜负标记、重续棋钟、退出等待（行方由手数奇偶推回）
-  void _doOnlineUndo(int plyCount) {
-    setState(() {
-      _hintMove = null;
-      _selectedPoint = null;
-      for (int i = 0; i < plyCount && _board.history.isNotEmpty; i++) {
-        _board.undoMove();
-      }
-      // 行方按剩余手数奇偶还原（红恒先手）
-      _currentTurn = _board.history.length.isEven
-          ? ChessColor.red
-          : ChessColor.black;
-      // 悔棋后如果轮到自己，取消等待状态
-      _waitingOpponentMove = _currentTurn != widget.humanColor;
-      _isGameOver = false;
-      _reanchorClock();
-      if (_clockOn) _startTicker();
-    });
-  }
-
-  /// 对手断线
-  void _onOnlineDisconnected() {
-    if (!mounted) return;
-    setState(() => _disconnected = true);
-    _stopClock();
-  }
-
-  /// 联机模式发送认输
-  void _sendOnlineResign() {
-    if (_isHost) {
-      _serverSvc.sendResign();
-    } else {
-      _clientSvc.sendResign();
-    }
-  }
-
-  /// 联机模式发送求和
-  void _sendOnlineDrawOffer() {
-    if (_isHost) {
-      _serverSvc.sendDrawOffer();
-    } else {
-      _clientSvc.sendDrawOffer();
-    }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('求和请求已发送')),
-    );
-  }
 
   // =========================================================================
   // 触摸解析
@@ -2208,60 +1125,9 @@ class _ChessGamePageState extends State<ChessGamePage> {
     }
   }
 
-  /// 触发 AI 走棋：调用 AI 计算最佳走法并执行
-  /// 搜索在后台 Isolate 中进行（限时迭代加深），不阻塞 UI 线程；
-  /// 通过代数校验丢弃悔棋/重开期间产生的过期结果，防止走棋错乱
-  void _makeAIMove() async {
-    if (!mounted) return;
-    if (_isGameOver || !_enginePlaysForOpponent) return;
-    if (_sandbox) return; // 沙盘中 AI 不介入（退沙盘后若轮到 AI 会补触发）
-    if (_currentTurn != _aiColor) return;
-    if (_isAiThinking) return; // 避免重复触发并行搜索
-
-    // 置位需走 setState，否则顶栏"AI 思考中"指示器不会重建显示
-    setState(() => _isAiThinking = true);
-    final generation = ++_aiGeneration;
-
-    Move? aiMove;
-    try {
-      // 让 AI 以其执子颜色在后台 Isolate 中计算最佳走法
-      aiMove = await thinkAiMove(
-        _board,
-        _aiColor,
-        difficulty: widget.difficulty,
-        repeatLimit: _aiRepeatLimit,
-        skipBook: _isCustom, // 自摆局面不适用标准开局谱
-      );
-    } finally {
-      if (mounted) setState(() => _isAiThinking = false);
-    }
-
-    if (!mounted) return;
-
-    // 等待期间棋盘发生了变化（悔棋/重开），丢弃本次结果
-    if (generation != _aiGeneration) {
-      // 若仍轮到 AI，按最新棋盘重新搜索
-      if (!_isGameOver && _enginePlaysForOpponent && _currentTurn == _aiColor) {
-        _makeAIMove();
-      }
-      return;
-    }
-
-    if (_isGameOver) return;
-
-    // 拷贝为 final 局部变量，便于在 setState 闭包内通过空安全检查
-    final move = aiMove;
-    if (move != null) {
-      setState(() {
-        _board.makeMove(move.from.x, move.from.y, move.to.x, move.to.y);
-        _hintMove = null; // AI 落子同样作废未执行的支招
-        _currentTurn = _humanColor;
-
-        _checkGameOver();
-        _afterMove();
-      });
-    }
-  }
+  // =========================================================================
+  // AI 走子与支招：已迁至 game/game_page_ai.dart
+  // =========================================================================
 
   /// 将本局写入历史记录：走子序列取自 history（已是含悔棋后的真实路径），
   /// 起点用开局瞬间固化的快照，回放时逐步 makeMove 即可确定性重现全程。
@@ -2293,63 +1159,6 @@ class _ChessGamePageState extends State<ChessGamePage> {
     // 终局弹窗的「复盘分析」链路与在棋盘上复盘照常可用，只是不落库
     if (!_isCustom) GameRecordService.append(record);
     return record;
-  }
-
-  /// 支招：用 AI 引擎搜索当前行方推荐一手，仅高亮盘面不代走。
-  /// 难度取本局难度与中等的较大者（支招应有参考价值，简单局也不给水招）；
-  /// 人人局固定中等；开局库/时间倍率等设置由 thinkAiMove 内部统一生效；
-  /// 异步期间用全局手数校验：思考中玩家走子/悔棋则丢弃过期结果
-  void _showHint() async {
-    // 残局且仍在正解线上：提示直接给出棋谱当前主变那着（不走 AI 搜索）；
-    // 偏离正解或开启研究后则落入下方通用引擎支招，推荐当前行方的最佳着
-    if (_isEndgame && !_egOffBook && !_egResearch) {
-      if (_isGameOver || _egAwaitReply || _egOptions.isEmpty) return;
-      setState(() => _hintMove = iccsToMove(_egOptions.first.move));
-      return;
-    }
-    if (_isGameOver || _isHintThinking) return;
-    if (!_sandbox &&
-        _enginePlaysForOpponent &&
-        _currentTurn == _aiColor) {
-      return; // 轮到引擎接手的对手时无招可支（沙盘中双方均玩家手走，可支）
-    }
-
-    final hintColor = _currentTurn;
-    final hintDifficulty = widget.isPvP ||
-        widget.difficulty == AIDifficulty.easy
-        ? AIDifficulty.medium
-        : widget.difficulty;
-    final plyAtRequest = _board.plyCount;
-
-    setState(() {
-      _isHintThinking = true;
-      _hintMove = null;
-    });
-
-    Move? mv;
-    try {
-      mv = await thinkAiMove(
-        _board,
-        hintColor,
-        difficulty: hintDifficulty,
-        skipBook: _isCustom,
-      );
-    } finally {
-      if (mounted) setState(() => _isHintThinking = false);
-    }
-
-    if (!mounted) return;
-    if (plyAtRequest != _board.plyCount) return; // 搜索期间盘面已变，招数过期
-    if (mv == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('当前方已无合法走法'),
-          duration: Duration(seconds: 2),
-        ),
-      );
-      return;
-    }
-    setState(() => _hintMove = mv);
   }
 
   /// 获取 AI 难度的中文显示文本

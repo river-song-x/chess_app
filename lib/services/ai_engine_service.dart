@@ -62,6 +62,9 @@ class AiSearchRequest {
 /// Isolate 顶层入口函数：还原棋盘快照 → 限时搜索 → 返回 [走法编码, 日志...]
 /// 必须是顶层函数，不能是闭包/成员方法，否则 Android release 模式下会静默失败
 List<String>? _runAiSearch(AiSearchRequest req) {
+  // release 构建关闭控制台逐条 print（Isolate 内静态变量独立，需各自置位）；
+  // 搜索日志仍走 logSink 带回主线程供应用内面板查看
+  ChessAI.logToConsole = !kReleaseMode;
   // 后台 Isolate 内存独立，日志不会自己出现在主线程：
   // 传入收集列表由引擎逐条写入，随搜索结果一起带回主线程显示
   final logs = <String>[];

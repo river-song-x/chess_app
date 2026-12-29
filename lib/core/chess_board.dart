@@ -287,8 +287,9 @@ class ChessBoard {
         return targetPiece == null ? count == 0 : count == 1;
 
       case ChessType.knight: // 马：走日字，不能别马腿
-        if (!((absDr == 2 && absDc == 1) || (absDr == 1 && absDc == 2)))
+        if (!((absDr == 2 && absDc == 1) || (absDr == 1 && absDc == 2))) {
           return false;
+        }
         // 计算马腿位置（行进方向中间那格）
         int legRow = fromRow + (absDr == 2 ? (dr ~/ 2) : 0);
         int legCol = fromCol + (absDc == 2 ? (dc ~/ 2) : 0);
@@ -393,10 +394,18 @@ class ChessBoard {
       case ChessType.rook:
       case ChessType.cannon:
         // 直线棋子只可能在同行/同列：沿四方向收集到边界（十字射线）
-        for (int r = fromRow - 1; r >= 0; r--) cand.add(Point(r, fromCol));
-        for (int r = fromRow + 1; r <= 9; r++) cand.add(Point(r, fromCol));
-        for (int c = fromCol - 1; c >= 0; c--) cand.add(Point(fromRow, c));
-        for (int c = fromCol + 1; c <= 8; c++) cand.add(Point(fromRow, c));
+        for (int r = fromRow - 1; r >= 0; r--) {
+          cand.add(Point(r, fromCol));
+        }
+        for (int r = fromRow + 1; r <= 9; r++) {
+          cand.add(Point(r, fromCol));
+        }
+        for (int c = fromCol - 1; c >= 0; c--) {
+          cand.add(Point(fromRow, c));
+        }
+        for (int c = fromCol + 1; c <= 8; c++) {
+          cand.add(Point(fromRow, c));
+        }
         break;
       case ChessType.knight:
         add(fromRow - 2, fromCol - 1);
@@ -831,8 +840,9 @@ class ChessBoard {
     for (final d in _diagonalDirs) {
       if (foe(tr + d[0], tc + d[1], ChessType.advisor)) return true;
       if (foe(tr + 2 * d[0], tc + 2 * d[1], ChessType.elephant) &&
-          pieces[tr + d[0]][tc + d[1]] == null)
+          pieces[tr + d[0]][tc + d[1]] == null) {
         return true;
+      }
     }
     return false;
   }

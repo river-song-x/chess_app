@@ -111,8 +111,9 @@ class _Opts {
     // 头对头模式：未显式指定的一侧落到 global（未给 global 则 off 基线），
     // 否则会静默沿用编译默认值，A/B 语义不确定
     if (asymmetricEval) {
-      if (evalRed == 'keep')
+      if (evalRed == 'keep') {
         evalRed = evalGlobal == 'keep' ? 'off' : evalGlobal;
+      }
       if (evalBlack == 'keep') {
         evalBlack = evalGlobal == 'keep' ? 'off' : evalGlobal;
       }
