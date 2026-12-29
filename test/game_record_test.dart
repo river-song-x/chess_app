@@ -11,6 +11,7 @@
 // 5. 单局导出/导入：exportText/parseExport 信封往返等价、非法文本与
 //    全量备份文本互斥拒绝、importRecord 插最前 + 同 id 去重 + 落盘。
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:chess_app/core/chess_board.dart';
@@ -152,6 +153,39 @@ void main() {
       expect(GameRecordService.records, isEmpty);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('game_records'), '[]'); // 空表以 "[]" 存续
+    });
+
+    test('无变更不写盘不通知：删除未命中 id / 空表清空', () async {
+      var notifications = 0;
+      GameRecordService.refreshListenable.addListener(() => notifications++);
+      await GameRecordService.append(_makeRecord('k1'));
+      expect(notifications, 1); // 真实变更正常通知
+
+      await GameRecordService.remove('不存在');
+      expect(notifications, 1, reason: '删除未命中不得触发变更通知');
+      await GameRecordService.clear();
+      await GameRecordService.clear(); // 空表再清：无变更
+      expect(notifications, 2); // 仅首次清空计一次
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('game_records'), '[]');
+    });
+
+    test('并发写入串行收敛：fire-and-forget 多变更后盘上为最新全量表',
+        () async {
+      // 模拟页面 unawaited 调用：不等待完成连发两笔变更
+      unawaited(GameRecordService.append(_makeRecord('c1')));
+      unawaited(GameRecordService.append(_makeRecord('c2')));
+      // 排空队列后读盘：后写盖前写，终态为内存表全量快照
+      await GameRecordService.append(_makeRecord('c3'));
+      final prefs = await SharedPreferences.getInstance();
+      final list = jsonDecode(prefs.getString('game_records')!) as List;
+      expect(list.map((e) => e['id']), ['c3', 'c2', 'c1']);
+    });
+
+    test('reloadFromDisk 排空在途写入后重读，盘态与内存收敛', () async {
+      unawaited(GameRecordService.append(_makeRecord('p1')));
+      await GameRecordService.reloadFromDisk();
+      expect(GameRecordService.records.map((r) => r.id), ['p1']);
     });
   });
 

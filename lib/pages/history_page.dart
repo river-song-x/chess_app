@@ -7,6 +7,8 @@
 // 右上角导入按钮从剪贴板读回恢复（同 id 去重，两种文本互斥校验）。
 // initState 挂服务变更监听（终局写入/删除即时重建整页，含按钮显隐）。
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -197,7 +199,8 @@ class _HistoryPageState extends State<HistoryPage> {
         padding: const EdgeInsets.only(right: 20),
         child: const Icon(Icons.delete, color: Colors.red),
       ),
-      onDismissed: (_) => GameRecordService.remove(record.id),
+      // 左滑删除后台落盘（列表经服务变更监听自刷），显式 unawaited 标注
+      onDismissed: (_) => unawaited(GameRecordService.remove(record.id)),
       child: ListTile(
         leading: Icon(
           record.inProgress

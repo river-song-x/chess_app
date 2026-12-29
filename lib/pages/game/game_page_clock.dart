@@ -305,4 +305,35 @@ mixin GameClockMixin on _ChessGamePageBase {
       child: Row(mainAxisSize: MainAxisSize.min, children: texts),
     );
   }
+
+  // —— 测试专用接缝（生产代码不调用）——
+
+  /// 定格本局棋钟开关与剩余时长，并把上次 tick 的墙钟锚点回拨 [tickBackMs]，
+  /// 使随后一次 [debugTickClock] 的扣时增量确定为此值；不启周期 ticker，
+  /// 超时/退沙盘判定全部走真实 [_tickClock]，与线上周期扣时同源
+  @visibleForTesting
+  void debugSetClock({
+    bool matchOn = false,
+    bool stepOn = false,
+    int redMs = 0,
+    int blackMs = 0,
+    int stepMs = 0,
+    int tickBackMs = 0,
+  }) {
+    _matchOn = matchOn;
+    _stepOn = stepOn;
+    _stepLimitMs = stepMs;
+    _matchRemMsRed = redMs;
+    _matchRemMsBlack = blackMs;
+    _stepRemMs = stepMs;
+    _lastTickMs = DateTime.now().millisecondsSinceEpoch - tickBackMs;
+  }
+
+  /// 手动触发一次周期扣时判定（等价一个 ticker 周期），复用真实超时/退沙盘逻辑
+  @visibleForTesting
+  void debugTickClock() => _tickClock();
+
+  /// 当前棋钟读数快照（供断言剩余时长与扣时方高亮）
+  @visibleForTesting
+  ClockDisplay get debugClockDisplay => _clockDisplay.value;
 }

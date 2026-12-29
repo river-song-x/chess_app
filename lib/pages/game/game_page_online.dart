@@ -404,4 +404,15 @@ mixin GameOnlineMixin on _ChessGamePageBase {
       const SnackBar(content: Text('求和请求已发送')),
     );
   }
+
+  // —— 测试专用接缝（生产代码不调用）——
+
+  /// 应用对方全量同步（重连校正），走真实 [_applyStateSync]（含协议/载荷校验）
+  @visibleForTesting
+  void debugApplyStateSync(Map<String, dynamic> payload) =>
+      _applyStateSync(payload);
+
+  /// 当前对手是否已断线（stateSync 到达后应被复位）
+  @visibleForTesting
+  bool get debugDisconnected => _disconnected;
 }

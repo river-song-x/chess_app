@@ -98,7 +98,10 @@ abstract class _ChessGamePageBase extends State<ChessGamePage> {
   // 字段在基类声明、分片 mixin 落地；分片对字段/抽象接口的再声明会触发
   // overridden_fields 提示，属本拆分模式的固有形态，整体豁免
   // ignore: overridden_fields
-  late final ChessBoard _board; // 棋盘数据与规则对象
+  // 注意 _board 不可声明为 late final：联机重连的 _applyStateSync 会以重建
+  // 盘面二次整体替换（_initialPieceData 同理，见 _ChessGamePageState 说明），
+  // final 二次写会抛 LateInitializationError 令重连校正崩溃
+  late ChessBoard _board; // 棋盘数据与规则对象
   // ignore: overridden_fields
   late List<int> _initialPieceData; // 开局瞬间盘面快照（历史记录的回放起点）
   // ignore: overridden_fields
@@ -361,25 +364,29 @@ class _ChessGamePageState extends _ChessGamePageBase
       return;
     }
     final now = DateTime.now();
-    GameRecordService.saveSlot(
-      GameRecord(
-        id: now.microsecondsSinceEpoch.toString(),
-        time: now,
-        mode: _board.mode,
-        isPvP: widget.isPvP,
-        difficultyText: widget.isPvP ? '' : _getDifficultyText(),
-        humanColor: _humanColor,
-        winner: null,
-        // 进行中存档的胜负位置空（读档判据）
-        reason: '对局中',
-        initialPieceData: _initialPieceData,
-        moves: [
-          for (final r in _board.history)
-            [r.move.from.x, r.move.from.y, r.move.to.x, r.move.to.y],
-        ],
-        // 棋钟存档：写入当前双方剩余秒数（向上取整），未开时长存 null
-        redRemSec: _matchOn ? (_matchRemMsRed / 1000).ceil() : null,
-        blackRemSec: _matchOn ? (_matchRemMsBlack / 1000).ceil() : null,
+    // 后台落盘不阻塞交互（内存表同步已更新，历史页经变更监听自刷），
+    // 写盘经服务内串行队列保证顺序，显式 unawaited 标注
+    unawaited(
+      GameRecordService.saveSlot(
+        GameRecord(
+          id: now.microsecondsSinceEpoch.toString(),
+          time: now,
+          mode: _board.mode,
+          isPvP: widget.isPvP,
+          difficultyText: widget.isPvP ? '' : _getDifficultyText(),
+          humanColor: _humanColor,
+          winner: null,
+          // 进行中存档的胜负位置空（读档判据）
+          reason: '对局中',
+          initialPieceData: _initialPieceData,
+          moves: [
+            for (final r in _board.history)
+              [r.move.from.x, r.move.from.y, r.move.to.x, r.move.to.y],
+          ],
+          // 棋钟存档：写入当前双方剩余秒数（向上取整），未开时长存 null
+          redRemSec: _matchOn ? (_matchRemMsRed / 1000).ceil() : null,
+          blackRemSec: _matchOn ? (_matchRemMsBlack / 1000).ceil() : null,
+        ),
       ),
     );
     ScaffoldMessenger.of(context).showSnackBar(
@@ -427,8 +434,8 @@ class _ChessGamePageState extends _ChessGamePageBase
       return;
     }
     // 1. 将/帅被吃直接判负
-    bool redKingAlive = _board.isKingAlive(ChessColor.red);
-    bool blackKingAlive = _board.isKingAlive(ChessColor.black);
+    final bool redKingAlive = _board.isKingAlive(ChessColor.red);
+    final bool blackKingAlive = _board.isKingAlive(ChessColor.black);
 
     if (!redKingAlive || !blackKingAlive) {
       _showWinnerDialog(
@@ -447,10 +454,10 @@ class _ChessGamePageState extends _ChessGamePageBase
     // 2. 将帅照面违规（由当前走子方的对手造成，当前走子方胜）：
     //    对手被逼与帅照面即“对面笑/白脸将”杀，故冠以杀法名
     if (_board.areKingsFacingEachOther()) {
-      ChessColor ruleBreaker = _currentTurn == ChessColor.red
+      final ChessColor ruleBreaker = _currentTurn == ChessColor.red
           ? ChessColor.black
           : ChessColor.red;
-      ChessColor winner = _currentTurn;
+      final ChessColor winner = _currentTurn;
       _showWinnerDialog(
         winner,
         reason: "「对面笑」照面！${ruleBreaker == ChessColor.red ? '红方' : '黑方'}无路可走！",
@@ -461,7 +468,7 @@ class _ChessGamePageState extends _ChessGamePageBase
     // 3. 当前方无合法走法 → 被绝杀/困毙，另一方获胜
     if (_board.isCheckmated(_currentTurn)) {
       final loser = _currentTurn;
-      ChessColor winner = loser == ChessColor.red
+      final ChessColor winner = loser == ChessColor.red
           ? ChessColor.black
           : ChessColor.red;
       _showWinnerDialog(winner, reason: _mateReason(loser));
@@ -529,9 +536,9 @@ class _ChessGamePageState extends _ChessGamePageBase
         ? ChessColor.black
         : ChessColor.red;
 
-    bool moverInCheck = _board.isKingInCheck(mover);
-    bool moverCheckmated = _board.isCheckmated(mover);
-    bool kingsFacing = _board.areKingsFacingEachOther();
+    final bool moverInCheck = _board.isKingInCheck(mover);
+    final bool moverCheckmated = _board.isCheckmated(mover);
+    final bool kingsFacing = _board.areKingsFacingEachOther();
 
     if (moverInCheck || moverCheckmated || kingsFacing) {
       String reason;
@@ -542,7 +549,7 @@ class _ChessGamePageState extends _ChessGamePageBase
       } else {
         reason = "自曝被将！${mover == ChessColor.red ? '红方' : '黑方'}判负！";
       }
-      ChessColor winner = mover == ChessColor.red
+      final ChessColor winner = mover == ChessColor.red
           ? ChessColor.black
           : ChessColor.red;
       _showWinnerDialog(winner, reason: reason);
@@ -898,6 +905,14 @@ class _ChessGamePageState extends _ChessGamePageBase
   @visibleForTesting
   ChessBoard get debugBoard => _board;
 
+  /// 测试专用：暴露当前行棋方与终局标志（供沙盘退出行方还原、
+  /// 超时判负置终局等回归断言；生产代码不调用）
+  @visibleForTesting
+  ChessColor get debugCurrentTurn => _currentTurn;
+
+  @visibleForTesting
+  bool get debugIsGameOver => _isGameOver;
+
   /// 重置游戏到初始状态：重开棋盘、清空选中、红方先行、游戏未结束
   void _resetGame() {
     if (_isEndgame) {
@@ -1156,8 +1171,9 @@ class _ChessGamePageState extends _ChessGamePageBase
       ],
     );
     // 自摆演练局不入历史：仍构造 record 并缓存到 _lastRecord，
-    // 终局弹窗的「复盘分析」链路与在棋盘上复盘照常可用，只是不落库
-    if (!_isCustom) GameRecordService.append(record);
+    // 终局弹窗的「复盘分析」链路与在棋盘上复盘照常可用，只是不落库；
+    // 落盘后台串行（内存表已同步更新），显式 unawaited 标注
+    if (!_isCustom) unawaited(GameRecordService.append(record));
     return record;
   }
 

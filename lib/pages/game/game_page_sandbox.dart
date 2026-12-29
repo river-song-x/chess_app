@@ -114,4 +114,19 @@ mixin GameSandboxMixin on _ChessGamePageBase {
       ),
     );
   }
+
+  // —— 测试专用接缝（生产代码不调用）——
+
+  /// 进入沙盘，走真实 [_enterSandbox]（含基点/行棋方捕获与钟内 10 秒门禁）
+  @visibleForTesting
+  void debugEnterSandbox() => _enterSandbox();
+
+  /// 退出沙盘，走真实 [_exitSandbox]（逐步 undo 回退推演着法至进入点）
+  @visibleForTesting
+  void debugExitSandbox({bool byTimeout = false}) =>
+      _exitSandbox(byTimeout: byTimeout);
+
+  /// 当前是否处于沙盘推演态
+  @visibleForTesting
+  bool get debugInSandbox => _sandbox;
 }

@@ -8,6 +8,10 @@
 // （吃子/翻面均由 makeMove 依同一规则重建，无需逐步存档中间态）。
 // 容量封顶 kMaxRecords：超出淘汰最旧，防 prefs 膨胀；持久化不可用
 // （单元测试/不受支持平台）时静退化为进程内记录，不丢功能。
+// 写盘策略：仅在记录实际变更时写入（删除未命中/空表清空等空操作
+// 不落盘不通知）；全部写入经 _writeQueue 串行排队，并发变更的落盘
+// 顺序确定，后写恒为最新全量快照；公开方法 await 到自身写入完成
+// （读盘可见），页面 fire-and-forget 调用点统一 unawaited 标注。
 // 单局棋谱另支持剪贴板 JSON 往返（exportText/parseExport/importRecord），
 // 供棋谱分享与跨设备迁移；与 BackupService 全量备份文本靠 kind 区分，
 // 互不误吃。
@@ -136,6 +140,8 @@ class GameRecordService {
   static SharedPreferences? _prefs;
   static final List<GameRecord> _records = []; // 内存缓存，新→旧
   static Future<void>? _loading; // 幂等加载句柄（多页进入只读盘一次）
+  static Future<void>? _writeQueue; // 串行写盘队列尾（落盘顺序确定）
+  static int _pendingMutations = 0; // 在途变更数（含尚未入队的 load 等待段）
 
   /// 历史对局列表（新→旧，只读视图）
   static List<GameRecord> get records => List.unmodifiable(_records);
@@ -161,33 +167,35 @@ class GameRecordService {
 
   /// 写入终局记录（插到最前 + 淘汰同局旧存档位 + 裁剪 + 写盘 + 通知）；
   /// 存档局被续战至终局时，旧存档随终局落盘一并消费，避免列表残留幽灵存档
-  static Future<void> append(GameRecord record) async {
-    await load();
-    _records.removeWhere((r) => r.inProgress); // 清掉进行中的存档位
-    _records.insert(0, record);
-    if (_records.length > kMaxRecords) {
-      _records.removeRange(kMaxRecords, _records.length);
-    }
-    await _persist();
-  }
+  static Future<void> append(GameRecord record) =>
+      _mutate(() async {
+        _records.removeWhere((r) => r.inProgress); // 清掉进行中的存档位
+        _records.insert(0, record);
+        if (_records.length > kMaxRecords) {
+          _records.removeRange(kMaxRecords, _records.length);
+        }
+        await _persist();
+      });
 
   /// 覆盖式保存进行中存档：全局仅保留最新一个存档位，
   /// 再次保存即替换（旧存档不删则列表会堆叠多个半局）
-  static Future<void> saveSlot(GameRecord record) async {
-    await load();
-    _records.removeWhere((r) => r.inProgress);
-    _records.insert(0, record);
-    if (_records.length > kMaxRecords) {
-      _records.removeRange(kMaxRecords, _records.length);
-    }
-    await _persist();
-  }
+  static Future<void> saveSlot(GameRecord record) =>
+      _mutate(() async {
+        _records.removeWhere((r) => r.inProgress);
+        _records.insert(0, record);
+        if (_records.length > kMaxRecords) {
+          _records.removeRange(kMaxRecords, _records.length);
+        }
+        await _persist();
+      });
 
-  /// 按 id 删除一局
-  static Future<void> remove(String id) async {
-    _records.removeWhere((r) => r.id == id);
-    await _persist();
-  }
+  /// 按 id 删除一局；未命中任何记录时不写盘不通知（无变更不落盘）
+  static Future<void> remove(String id) =>
+      _mutate(() async {
+        if (!_records.any((r) => r.id == id)) return;
+        _records.removeWhere((r) => r.id == id);
+        await _persist();
+      });
 
   // —— 单局棋谱剪贴板导出/导入（JSON 文本往返，全平台可用、零新依赖）——
 
@@ -230,23 +238,53 @@ class GameRecordService {
   static Future<bool> importRecord(GameRecord record) async {
     await load();
     if (_records.any((r) => r.id == record.id)) return false;
-    _records.insert(0, record);
-    if (_records.length > kMaxRecords) {
-      _records.removeRange(kMaxRecords, _records.length);
-    }
-    await _persist();
+    await _mutate(() async {
+      _records.insert(0, record);
+      if (_records.length > kMaxRecords) {
+        _records.removeRange(kMaxRecords, _records.length);
+      }
+      await _persist();
+    });
     return true;
   }
 
-  /// 清空全部历史
-  static Future<void> clear() async {
-    _records.clear();
-    await _persist();
+  /// 清空全部历史；本已空表时不写盘不通知（无变更不落盘）
+  static Future<void> clear() =>
+      _mutate(() async {
+        if (_records.isEmpty) return;
+        _records.clear();
+        await _persist();
+      });
+
+  /// 变更包装：登记在途计数后先 await load 再执行变更体——reloadFromDisk
+  /// 据此排空尚未入队的变更（仅等写盘队列会漏掉挂在 load 段的在途变更）
+  static Future<T> _mutate<T>(Future<T> Function() body) async {
+    _pendingMutations++;
+    try {
+      await load();
+      return await body();
+    } finally {
+      _pendingMutations--;
+    }
   }
 
-  /// 备份还原后重读历史记录：清内存缓存与加载句柄后重新读盘，
-  /// 并 bump 版本号驱动列表页刷新（卸载重装丢数据后可由此恢复）
+  /// 备份还原后重读历史记录：先排空全部在途变更与写盘队列（含挂在
+  /// load 段、尚未入队的；防旧表快照晚于还原落盘盖掉刚还原的数据），
+  /// 再清内存缓存与加载句柄重新读盘，并 bump 版本号驱动列表页刷新
+  /// （卸载重装丢数据后可由此恢复）
   static Future<void> reloadFromDisk() async {
+    while (_pendingMutations > 0 || _writeQueue != null) {
+      final pending = _writeQueue;
+      try {
+        if (pending != null) {
+          await pending; // 已完成的队尾瞬时返回，循环由退出条件收敛
+        } else {
+          await Future<void>.delayed(Duration.zero); // 让在途变更推进到入队
+        }
+      } catch (_) {
+        // 在途写入失败不阻断还原：盘上即将被备份数据整体覆盖
+      }
+    }
     _records.clear();
     _loading = null;
     await load();
@@ -260,15 +298,36 @@ class GameRecordService {
     _records.clear();
     _loading = null;
     _prefs = null;
+    _writeQueue = null;
   }
 
-  static Future<void> _persist() async {
-    _version.value++; // 先通知再写盘：UI 不等磁盘 IO
+  /// 提交一次写盘：先 bump 版本号通知 UI（不等磁盘 IO），再将序列化
+  /// 挂到串行队列尾——并发变更时落盘顺序确定，且每次写入的都是执行
+  /// 时刻的最新全量快照（内存变更在入队前已同步完成），后写盖前写恒收敛
+  static Future<void> _persist() {
+    _version.value++;
+    final prev = _writeQueue;
+    final task = (prev == null
+            ? Future<void>.value()
+            : prev.catchError((_) {}))
+        .whenComplete(_writeNow);
+    _writeQueue = task;
+    // 队列排空后自动清队尾（仅当无更新写入接龙时），避免
+    // reloadFromDisk 排空循环死等已完成的 Future（_writeQueue 恒非空）
+    task.whenComplete(() {
+      if (identical(_writeQueue, task)) _writeQueue = null;
+    });
+    return task;
+  }
+
+  /// 实际序列化与写入：整表 jsonEncode 后写 prefs 单键；
+  /// 失败仅丢持久化（进程内列表已更新），不向队列抛错阻断后续写入
+  static Future<void> _writeNow() async {
     try {
       final raw = jsonEncode(_records.map((r) => r.toJson()).toList());
       await _prefs?.setString(kRecordsKey, raw);
     } catch (_) {
-      // 写盘失败仅丢持久化，进程内列表已更新
+      // 写盘失败静默吞掉，串行队列继续
     }
   }
 
