@@ -631,8 +631,8 @@ class BanqiBoard {
 
   /// 终局胜方；null 表示和棋
   ChessColor? getWinner() {
-    int redRem = remainingCount(ChessColor.red);
-    int blackRem = remainingCount(ChessColor.black);
+    final int redRem = remainingCount(ChessColor.red);
+    final int blackRem = remainingCount(ChessColor.black);
     if (redRem == 0 && blackRem == 0) return null;
     if (redRem == 0) return ChessColor.black;
     if (blackRem == 0) return ChessColor.red;
@@ -649,8 +649,8 @@ class BanqiBoard {
 
   /// 终局原因文案（不含胜方名，由调用方拼接）
   String getGameEndReason() {
-    int redRem = remainingCount(ChessColor.red);
-    int blackRem = remainingCount(ChessColor.black);
+    final int redRem = remainingCount(ChessColor.red);
+    final int blackRem = remainingCount(ChessColor.black);
     if (redRem == 0 || blackRem == 0) {
       return '一方棋子全部被吃光';
     }

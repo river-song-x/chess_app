@@ -38,7 +38,7 @@ final Map<int, int> _firstPly = {};
 
 Future<void> main(List<String> args) async {
   final argResults = _parseArgs(args);
-  _maxPlies = argResults['moves']! * 2; // 整步 → 半步
+  _maxPlies = (argResults['moves'] as int) * 2; // 整步 → 半步
   _branch = argResults['branch']!;
   _minGames = argResults['min-games']!;
   final outPath = argResults['out']!;

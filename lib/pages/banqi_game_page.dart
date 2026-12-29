@@ -3,6 +3,7 @@
 // 暂不接入棋钟 / 沙盘 / 复盘 / 历史记录
 // 联机：走子·翻面同步 + 认输 + 求和协商 + 回房间再战（悔棋留后续）
 
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -697,9 +698,9 @@ class _BanqiGamePageState extends State<BanqiGamePage> {
 
     setState(() {});
     if (wasCapture) {
-      SoundService.playCapture();
+      unawaited(SoundService.playCapture());
     } else {
-      SoundService.playMove();
+      unawaited(SoundService.playMove());
     }
     _checkGameOver();
   }

@@ -257,7 +257,7 @@ class ChessAI {
   }) {
     // 获取 AI 方所有安全合法走法，并受重复禁走约束：
     // 剔同形促第 limit+1 次的禁着；被掏空时返回 null，交由对局层裁断（判和/判负）
-    List<Move> allMoves = repetitionOutcome(board, aiColor, repeatLimit)
+    final List<Move> allMoves = repetitionOutcome(board, aiColor, repeatLimit)
         .playable;
     if (allMoves.isEmpty) return null;
 
@@ -301,12 +301,12 @@ class ChessAI {
     Move? bestMove;
     int bestScore = -9999999; // 最佳分数初始化为极小值
     int alpha = -9999999; // Alpha-Beta 剪枝的下界
-    int beta = 9999999; // Alpha-Beta 剪枝的上界
+    final int beta = 9999999; // Alpha-Beta 剪枝的上界
 
     // 记录已访问的局面，避免搜索路径内循环重复
     // （不再预置最近 8 个对局局面：那会把合法的“顿挫/回踩”误判成和棋，正是
     //  “以前走过就不能再走”的病根；对局层面的重复改由重复禁走规则约束处理）
-    Set<int> visitedPositions = {};
+    final Set<int> visitedPositions = {};
     visitedPositions.add(board.computeHash());
 
     // 按吃子价值排序走法，提高剪枝效率
@@ -445,7 +445,7 @@ class ChessAI {
   }) {
     // 重复禁走约束在根入口一次性过滤：剔除同形促成禁着；
     // 被掏空返回 null（非“无合法走”而是“无合规可走”），交由对局层裁断判和/判负
-    List<Move> allMoves = repetitionOutcome(board, aiColor, repeatLimit)
+    final List<Move> allMoves = repetitionOutcome(board, aiColor, repeatLimit)
         .playable;
     if (allMoves.isEmpty) return null;
     if (allMoves.length == 1) return allMoves.first;
@@ -577,12 +577,12 @@ class ChessAI {
     // fail-hard 边界回显 + 根节点 `alpha=score` 跨着抬升 + 开局 jitter 三者曾
     // 构成“棘轮”，把根 alpha 从中残局真值抬到虚高数百、所有推卒只是
     // 回显这个被污染的 alpha 而霸榜（已实锤）；现每着独立全窗口取精确值
-    List<_ScoredMove> scored = [];
-    int beta = 9999999; // 根节点上界恒为正无穷
+    final List<_ScoredMove> scored = [];
+    final int beta = 9999999; // 根节点上界恒为正无穷
 
     // 记录已访问的局面，避免搜索路径内循环重复
     // （移除最近 8 局面预置：见 getBestMove 同处说明，改由重复禁走规则约束对局重复）
-    Set<int> visitedPositions = {};
+    final Set<int> visitedPositions = {};
     visitedPositions.add(board.computeHash());
 
     // 按吃子价值排序走法，提高剪枝效率
@@ -875,7 +875,7 @@ class ChessAI {
     int ply = 0,
   }) {
     // 确定当前走棋方（行棋方信息同时供超时评估的挂兵判定使用）
-    ChessColor currentTurn = isMaximizing
+    final ChessColor currentTurn = isMaximizing
         ? aiColor
         : (aiColor == ChessColor.red ? ChessColor.black : ChessColor.red);
 
@@ -883,7 +883,7 @@ class ChessAI {
     if (_isTimeUp()) return evaluateBoard(board, aiColor, mover: currentTurn);
     _nodesSearched++;
 
-    int posKey = board.computeHash();
+    final int posKey = board.computeHash();
     if (visitedPositions.contains(posKey)) return 0; // 重复局面返回 0
 
     // —— 置换表查表：同局面同边已按更深/相等层次搜过时直接复用 ——
@@ -916,7 +916,7 @@ class ChessAI {
     final betaAfterTT = beta;
 
     // 获取当前方合法走法（终点判负无需单独查将军：绝杀/困毙同判负分）
-    List<Move> moves = _getAllSafeMoves(board, currentTurn);
+    final List<Move> moves = _getAllSafeMoves(board, currentTurn);
 
     // 没有合法走法：中国象棋规则中无论是否被将，绝杀与困毙均判行棋方负
     // （与规则层 isCheckmated 语义一致）——此前困毙按国际象棋记和（return 0）
@@ -974,7 +974,7 @@ class ChessAI {
         }
 
         // 递归搜索对手
-        int eval = _minimax(
+        final int eval = _minimax(
           board,
           depth - 1,
           alpha,
@@ -1040,7 +1040,7 @@ class ChessAI {
         }
 
         // 递归搜索对手
-        int eval = _minimax(
+        final int eval = _minimax(
           board,
           depth - 1,
           alpha,
@@ -1104,11 +1104,11 @@ class ChessAI {
     if (_isTimeUp()) return evaluateBoard(board, aiColor, mover: mover);
     _nodesSearched++;
 
-    int posKey = board.computeHash();
+    final int posKey = board.computeHash();
     if (visitedPositions.contains(posKey)) return 0;
 
     // 计算当前局面的静态评估分（不做任何搜索）
-    int standPat = evaluateBoard(board, aiColor, mover: mover);
+    final int standPat = evaluateBoard(board, aiColor, mover: mover);
 
     // 达到静态搜索上限，直接返回评估分
     if (qDepth <= 0) return standPat;
@@ -1126,7 +1126,7 @@ class ChessAI {
       // 只搜索吃子走法（必须是本节点行棋方的！曾误写死 aiColor，
       // 导致对手节点上模拟的是 AI 自己的吃子——凭空白吃、叶子分
       // 虚高数百，所有走法都"看起来大胜"而对真实威胁无动于衷）
-      List<Move> captureMoves = _getOnlyCaptureMoves(board, mover);
+      final List<Move> captureMoves = _getOnlyCaptureMoves(board, mover);
       if (captureMoves.isEmpty) {
         visitedPositions.remove(posKey);
         return alpha;
@@ -1155,7 +1155,7 @@ class ChessAI {
         }
 
         // 递归静态搜索
-        int score = _quiescenceSearch(
+        final int score = _quiescenceSearch(
           board,
           alpha,
           beta,
@@ -1187,7 +1187,7 @@ class ChessAI {
       if (standPat < beta) beta = standPat;
 
       // 只搜索吃子走法
-      List<Move> captureMoves = _getOnlyCaptureMoves(board, mover);
+      final List<Move> captureMoves = _getOnlyCaptureMoves(board, mover);
       if (captureMoves.isEmpty) {
         visitedPositions.remove(posKey);
         return beta;
@@ -1216,7 +1216,7 @@ class ChessAI {
         }
 
         // 递归静态搜索
-        int score = _quiescenceSearch(
+        final int score = _quiescenceSearch(
           board,
           alpha,
           beta,
@@ -1556,8 +1556,8 @@ class ChessAI {
         final piece = board.pieces[r][c];
         if (piece == null) continue;
 
-        ChessType evalType = _getEvalType(board, piece);
-        ChessColor evalColor = _getEvalColor(board, piece, r);
+        final ChessType evalType = _getEvalType(board, piece);
+        final ChessColor evalColor = _getEvalColor(board, piece, r);
 
         // P1-b/c 顺带计数（归属用 evalColor，与全评估同口径）
         final side = evalColor == ChessColor.red ? 0 : 1;
@@ -1584,7 +1584,7 @@ class ChessAI {
             }
         }
 
-        int baseVal = pieceBaseValues[evalType] ?? 0; // 基础价值
+        final int baseVal = pieceBaseValues[evalType] ?? 0; // 基础价值
 
         // P1-c/d 共用大子位清单（需带子力价值，故在 baseVal 就绪后收集）
         if (collectMajors) {
@@ -1618,7 +1618,7 @@ class ChessAI {
         }
         int posVal = 0; // 位置价值
         // 红黑双方行索引翻转，使 PST 表统一从黑方视角评估
-        int evalRow = evalColor == ChessColor.black ? r : (9 - r);
+        final int evalRow = evalColor == ChessColor.black ? r : (9 - r);
 
         // 不同棋子使用不同的位置评估表
         if (evalType == ChessType.pawn) {
@@ -1646,7 +1646,7 @@ class ChessAI {
           posVal -= 15;
         }
 
-        int totalVal = baseVal + posVal;
+        final int totalVal = baseVal + posVal;
 
         // AI 方棋子加分，对方棋子减分
         if (evalColor == aiColor) {
@@ -1858,7 +1858,7 @@ class ChessAI {
 
   /// 获取指定颜色方的所有安全合法走法
   static List<Move> _getAllSafeMoves(ChessBoard board, ChessColor color) {
-    List<Move> moves = [];
+    final List<Move> moves = [];
     for (int r = 0; r < 10; r++) {
       for (int c = 0; c < 9; c++) {
         final piece = board.pieces[r][c];
@@ -1882,12 +1882,12 @@ class ChessAI {
   /// 获取指定颜色方所有吃子类走法（用于静态搜索）
   /// 注意：排除吃兵的走法（避免低效搜索），暗棋暗子除外
   static List<Move> _getOnlyCaptureMoves(ChessBoard board, ChessColor color) {
-    List<Move> captures = [];
+    final List<Move> captures = [];
     for (int r = 0; r < 10; r++) {
       for (int c = 0; c < 9; c++) {
         final piece = board.pieces[r][c];
         if (piece == null) continue;
-        ChessColor pieceEffColor = board.isDarkMode
+        final ChessColor pieceEffColor = board.isDarkMode
             ? piece.getEffectiveColor(board.mode, r)
             : piece.color;
         if (pieceEffColor != color) continue;
@@ -1900,7 +1900,7 @@ class ChessAI {
             captures.add(Move(from: Point<int>(r, c), to: p));
             continue;
           }
-          ChessColor targetEffColor = board.isDarkMode
+          final ChessColor targetEffColor = board.isDarkMode
               ? targetPiece.getEffectiveColor(board.mode, p.x)
               : targetPiece.color;
           // 吃敌方棋子且目标不是兵（兵价值低，静态搜索中忽略）

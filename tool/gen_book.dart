@@ -35,7 +35,7 @@ Future<void> main(List<String> args) async {
   _interval = Duration(milliseconds: argResults['interval']!);
   _cacheDir = Directory(argResults['cache']!);
   _branch = argResults['branch']!;
-  _maxPlies = argResults['moves']! * 2; // 整步 → 半步
+  _maxPlies = (argResults['moves'] as int) * 2; // 整步 → 半步
   final outPath = argResults['out']!;
   final seedArg = argResults['seeds'] as String;
   if (seedArg.isNotEmpty) {

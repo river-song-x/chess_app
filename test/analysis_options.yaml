@@ -1,0 +1,12 @@
+# 测试目录的 lint 覆盖：继承根配置全部规则，仅放宽 avoid_dynamic_calls。
+#
+# 原因：本目录大量用例需以 `tester.state(find.byType(...)) as dynamic` 触达
+# 拆分后的私有 State（`_ChessGamePageState` 等类型对外不可命名，只能经
+# dynamic 调 @visibleForTesting 公开接缝）；另有对 `jsonDecode(...) as List`
+# 动态元素直接取键的存档断言。二者都是测试合理写法，静态定型反而降低可读性。
+# 生产代码（lib/、tool/）仍在根配置下强制遵守该规则。
+include: ../analysis_options.yaml
+
+linter:
+  rules:
+    avoid_dynamic_calls: false

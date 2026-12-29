@@ -3,6 +3,12 @@
 // Web 端仅支持客户端连接（dart:html WebSocket）。
 // 同 WiFi 下的设备（手机/电脑浏览器）主动连接即可开始对局。
 
+// _server 与 _handleHttpRequest(request) 是条件导入下的跨平台类型：原生端是
+// dart:io 的 HttpServer/HttpRequest，Web 端为空桩（无 listen/close/uri/response
+// 成员）。静态定型会破坏 Web 编译，故有意保留 dynamic 调用，豁免本文件的
+// avoid_dynamic_calls（见 analysis_options 第 9 步加强）。
+// ignore_for_file: avoid_dynamic_calls
+
 import 'dart:async';
 import 'dart:convert';
 

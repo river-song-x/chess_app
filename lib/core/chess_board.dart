@@ -259,9 +259,9 @@ class ChessBoard {
       if (isDarkMode && !targetPiece.revealed) {
         // 暗棋模式下，未翻面的暗子可以被任意一方吃掉
       } else {
-        bool sourceRed =
+        final bool sourceRed =
             piece.getEffectiveColor(mode, fromRow) == ChessColor.red;
-        bool targetRed = targetPiece.revealed
+        final bool targetRed = targetPiece.revealed
             ? targetPiece.color == ChessColor.red
             : targetPiece.getEffectiveColor(mode, toRow) == ChessColor.red;
         if (sourceRed == targetRed) return false; // 同色不能吃
@@ -269,11 +269,11 @@ class ChessBoard {
     }
 
     // 获取棋子当前生效类型（暗棋暗子用 positionType）
-    ChessType effectiveType = piece.getEffectiveType(mode);
-    int dr = toRow - fromRow; // 行方向位移
-    int dc = toCol - fromCol; // 列方向位移
-    int absDr = dr.abs();
-    int absDc = dc.abs();
+    final ChessType effectiveType = piece.getEffectiveType(mode);
+    final int dr = toRow - fromRow; // 行方向位移
+    final int dc = toCol - fromCol; // 列方向位移
+    final int absDr = dr.abs();
+    final int absDc = dc.abs();
 
     // 按棋子类型分别校验走法规则
     switch (effectiveType) {
@@ -283,7 +283,7 @@ class ChessBoard {
 
       case ChessType.cannon: // 炮：直线行走，吃子时必须隔一个棋子（炮架）
         if (fromRow != toRow && fromCol != toCol) return false;
-        int count = _countPiecesBetween(fromRow, fromCol, toRow, toCol);
+        final int count = _countPiecesBetween(fromRow, fromCol, toRow, toCol);
         return targetPiece == null ? count == 0 : count == 1;
 
       case ChessType.knight: // 马：走日字，不能别马腿
@@ -291,14 +291,14 @@ class ChessBoard {
           return false;
         }
         // 计算马腿位置（行进方向中间那格）
-        int legRow = fromRow + (absDr == 2 ? (dr ~/ 2) : 0);
-        int legCol = fromCol + (absDc == 2 ? (dc ~/ 2) : 0);
+        final int legRow = fromRow + (absDr == 2 ? (dr ~/ 2) : 0);
+        final int legCol = fromCol + (absDc == 2 ? (dc ~/ 2) : 0);
         return pieces[legRow][legCol] == null;
 
       case ChessType.elephant: // 象：走田字，不能过河（暗棋明象除外），不能塞象眼
         if (absDr != 2 || absDc != 2) return false;
         // 暗棋模式下已翻面的明象可以过河
-        bool canCrossRiver =
+        final bool canCrossRiver =
             isDarkMode && piece.revealed && piece.type == ChessType.elephant;
         if (!canCrossRiver) {
           final effColor = piece.getEffectiveColor(mode, fromRow);
@@ -306,14 +306,14 @@ class ChessBoard {
           if (effColor == ChessColor.black && toRow > 4) return false; // 黑象不过河
         }
         // 象眼（田字中心）不能有棋子
-        int eyeRow = fromRow + dr ~/ 2;
-        int eyeCol = fromCol + dc ~/ 2;
+        final int eyeRow = fromRow + dr ~/ 2;
+        final int eyeCol = fromCol + dc ~/ 2;
         return pieces[eyeRow][eyeCol] == null;
 
       case ChessType.advisor: // 仕/士：走一步斜线，不能出九宫（暗棋明仕除外）
         if (absDr != 1 || absDc != 1) return false;
         // 暗棋模式下已翻面的明仕可以出九宫
-        bool canLeavePalace =
+        final bool canLeavePalace =
             isDarkMode && piece.revealed && piece.type == ChessType.advisor;
         if (!canLeavePalace) {
           final effColor = piece.getEffectiveColor(mode, fromRow);
@@ -328,7 +328,7 @@ class ChessBoard {
         return false;
 
       case ChessType.pawn: // 兵/卒：未过河只能前进，过河后可横走一步
-        ChessColor effectiveColor = piece.getEffectiveColor(mode, fromRow);
+        final ChessColor effectiveColor = piece.getEffectiveColor(mode, fromRow);
         if (effectiveColor == ChessColor.red) {
           // 红兵只能向上走（行号减小）
           if (dr > 0) return false;
@@ -351,15 +351,15 @@ class ChessBoard {
     int count = 0;
     if (r1 == r2) {
       // 同一行：统计列之间的棋子
-      int start = min(c1, c2) + 1;
-      int end = max(c1, c2);
+      final int start = min(c1, c2) + 1;
+      final int end = max(c1, c2);
       for (int c = start; c < end; c++) {
         if (pieces[r1][c] != null) count++;
       }
     } else if (c1 == c2) {
       // 同一列：统计行之间的棋子
-      int start = min(r1, r2) + 1;
-      int end = max(r1, r2);
+      final int start = min(r1, r2) + 1;
+      final int end = max(r1, r2);
       for (int r = start; r < end; r++) {
         if (pieces[r][c1] != null) count++;
       }
@@ -486,7 +486,7 @@ class ChessBoard {
     final movingPiece = pieces[fromRow][fromCol];
     if (movingPiece == null) return [];
 
-    List<Point<int>> safeMoves = [];
+    final List<Point<int>> safeMoves = [];
     for (var target in rawMoves) {
       // 模拟走子：临时移动棋子
       final backup = pieces[target.x][target.y];
@@ -494,8 +494,8 @@ class ChessBoard {
       pieces[fromRow][fromCol] = null;
 
       // 检查走子后己方是否仍被将军，或将帅是否照面
-      bool stillInCheck = isKingInCheck(movingPiece.color);
-      bool kingsFacing = areKingsFacingEachOther();
+      final bool stillInCheck = isKingInCheck(movingPiece.color);
+      final bool kingsFacing = areKingsFacingEachOther();
 
       // 只有不被将军且将帅不照面的走法才是安全的
       if (!stillInCheck && !kingsFacing) {
@@ -654,7 +654,7 @@ class ChessBoard {
   /// 计算当前局面的唯一哈希字符串（用于 AI 避免重复局面检测）
   /// 编码格式：每个格子用 "类型索引+阵营索引+翻面标志" 表示，空格用 "0" 表示
   String computePositionKey() {
-    StringBuffer sb = StringBuffer();
+    final StringBuffer sb = StringBuffer();
     for (int r = 0; r < 10; r++) {
       for (int c = 0; c < 9; c++) {
         final p = pieces[r][c];
@@ -877,7 +877,7 @@ class ChessBoard {
   List<Point<int>> getSafeLegalMoves(int fromRow, int fromCol) {
     if (isDarkMode) return getLegalMoves(fromRow, fromCol);
 
-    List<Point<int>> rawMoves = getLegalMoves(fromRow, fromCol);
+    final List<Point<int>> rawMoves = getLegalMoves(fromRow, fromCol);
     return _filterSafeMoves(rawMoves, fromRow, fromCol);
   }
 
@@ -930,8 +930,8 @@ class ChessBoard {
     if (redKingPos.y != blackKingPos.y) return false; // 不在同一列
 
     // 检查两将/帅之间是否有棋子阻挡
-    int minRow = min(redKingPos.x, blackKingPos.x);
-    int maxRow = max(redKingPos.x, blackKingPos.x);
+    final int minRow = min(redKingPos.x, blackKingPos.x);
+    final int maxRow = max(redKingPos.x, blackKingPos.x);
 
     for (int r = minRow + 1; r < maxRow; r++) {
       if (pieces[r][redKingPos.y] != null) {

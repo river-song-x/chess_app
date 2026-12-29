@@ -808,7 +808,7 @@ class _ChessGamePageState extends _ChessGamePageBase
     if (confirmed != true || !mounted || _isGameOver) return;
     if (_isEndgame) {
       _isGameOver = true;
-      _showEndgameResult(win: false, note: '认输——挑战失败');
+      unawaited(_showEndgameResult(win: false, note: '认输——挑战失败'));
       return;
     }
     _showWinnerDialog(
@@ -870,7 +870,7 @@ class _ChessGamePageState extends _ChessGamePageBase
     if (aiScore <= kDrawAcceptEvalGap) {
       if (_isEndgame) {
         _isGameOver = true;
-        _showEndgameResult(win: false, note: 'AI 接受求和，本局未通关');
+        unawaited(_showEndgameResult(win: false, note: 'AI 接受求和，本局未通关'));
       } else {
         _showDrawDialog(reason: 'AI 接受求和');
       }

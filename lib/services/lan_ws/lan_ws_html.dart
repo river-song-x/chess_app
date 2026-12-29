@@ -43,19 +43,19 @@ class PlatformWebSocket {
             TimeoutException('WebSocket 连接超时: $url', timeout));
       }
     });
-    ws.onOpen.first.then((_) {
+    unawaited(ws.onOpen.first.then((_) {
       timer.cancel();
       if (!completer.isCompleted) {
         completer.complete(PlatformWebSocket._(ws));
       }
-    });
-    ws.onError.first.then((_) {
+    }));
+    unawaited(ws.onError.first.then((_) {
       timer.cancel();
       if (!completer.isCompleted) {
         completer.completeError(
             Exception('WebSocket 连接失败: $url'));
       }
-    });
+    }));
     return completer.future;
   }
 
