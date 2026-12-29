@@ -1018,9 +1018,20 @@ class _ChessGamePageState extends _ChessGamePageBase
       );
 
   /// 统一的棋盘单击处理（普通/暗棋 × 人人/人机 共用一套交互）
+  /// 由像素点击反算交叉点行列后转交 [_handleTapCell]。
+  void _handleTap(TapDownDetails details, BuildContext context) {
+    final renderBox = context.findRenderObject() as RenderBox;
+    final pos = _parseBoardPosition(details.localPosition, renderBox.size);
+    if (pos == null) return;
+    _handleTapCell(pos.x, pos.y);
+  }
+
+  /// 棋盘单击核心（按真实行列）：手指点击（经 [_handleTap] 反算坐标）与读屏
+  /// 无障碍语义激活（直接给行列）都落到此处，保证规则、禁走、交钟、联机发送、
+  /// AI 触发完全一致。
   /// 流程：未选中 → 选中己方棋子；已选中 → 点自身取消 / 点合法目标走子 /
   /// 点己方其他棋子切换选中 / 其余（空点、不可达敌子）取消选中
-  void _handleTap(TapDownDetails details, BuildContext context) {
+  void _handleTapCell(int row, int col) {
     // 游戏结束、轮到引擎接手的对手（常规人机 AI 侧 / 残局偏离后，沙盘中
     // 双方均玩家手走不受此限）或对手棋谱应着在途窗口时，忽略玩家点击
     if (_isGameOver ||
@@ -1034,12 +1045,6 @@ class _ChessGamePageState extends _ChessGamePageBase
         (widget.isOnline && _opponentUndoPending)) {
       return;
     }
-
-    final renderBox = context.findRenderObject() as RenderBox;
-    final pos = _parseBoardPosition(details.localPosition, renderBox.size);
-    if (pos == null) return;
-    final row = pos.x;
-    final col = pos.y;
 
     // 残局且尚未偏离正解也未开研究：交由专属处理（比对棋谱/自动应着/切 AI）；
     // 一旦 _egOffBook 或 _egResearch，则落入下方常规走子流程
@@ -1458,6 +1463,8 @@ class _ChessGamePageState extends _ChessGamePageBase
                               legalMoves: legalMoves,
                               flip: _flipped,
                               hintMove: _hintMove,
+                              // 无障碍：读屏激活交叉点时复用同一按格走子核心
+                              onCellTap: (p) => _handleTapCell(p.x, p.y),
                             ),
                             // 沙盘遮罩：整面盘面压暗强化「非实战」感知；
                             // IgnorePointer 让点击穿透，推演走子不受影响

@@ -196,6 +196,9 @@
 - **局面评估条**：红左黑右填充横条，等分=均势，优势方色区更长并显示引擎综合评估分
   （厘兵制，1 兵≈100 分，纯静态读盘每步刷新）；底部控制栏按钮展开/收起（默认收起，选择记入设置）；暗棋隐藏防暗子信息泄露
 - 音效：走子 / 吃子 / 将军 / 绝杀
+- **无障碍（读屏）**：对局页为棋盘的每个「有子 / 可落子 / 已选中」交叉点提供可聚焦、可激活的语义按钮
+  （朗读「行×列 · 方色棋子 · 状态」，暗子只报「暗子」不泄露身份），激活即走与手指点击完全相同的
+  走子入口，供 TalkBack / VoiceOver 直接操作
 - **离线字体**：全局内置 DroidSansFallback 中文字体（随包分发），Web 端无网络字体回退时断网也不花屏；
   棋盘刻字、复盘角标等自绘文字同样绑定离线字体
 - 应用内 AI 搜索日志面板（仅 debug / profile 构建显示）
@@ -259,7 +262,7 @@
 - **音频**：audioplayers
 - **设置与历史对局持久化**：shared_preferences
 - **外链跳转**：url_launcher（仅设置页「关于」卡片点击打开项目仓库，调起系统浏览器，App 运行期仍零联网）
-- **局域网联机**：`dart:io` HttpServer + WebSocket 原生实现（Web 客户端条件导入 `dart:html` WebSocket），
+- **局域网联机**：`dart:io` HttpServer + WebSocket 原生实现（Web 客户端条件导入 `package:web` WebSocket），
   零新增第三方依赖；通信仅限同局域网，不涉公网
 - **离线字体**：随包内置 DroidSansFallback（全局中文字体）+ DejaVuSans（符号兜底），Web/CanvasKit 无网络字体
   回退时断网也能正常渲染中文/拉丁，不再花屏（与 card_app 同源方案）
@@ -288,7 +291,13 @@ lib/
 ├── pages/                         # 页面层
 │   ├── home_page.dart             # 模式选择首页 + 难度/执子（先手/后手）弹窗 + 历史/设置入口
 │   ├── settings_page.dart         # 设置页（用户偏好 + 对战规则 + 存档备份导入导出）
-│   ├── game_page.dart             # 对局页（交互命中、走子/悔棋/复活、AI 触发、支招、棋钟、沙盘推演、存档、胜负判定；联机模式收发着法/悔棋确认/断线遮罩）
+│   ├── game_page.dart             # 对局页主体（交互命中、走子/悔棋/复活、存档、胜负判定；按职责拆分为下列 part 分片，同一库）
+│   │   └── game/                  # game_page.dart 的 part 分片目录（非独立页面，part of 主文件）
+│   │       ├── game_page_ai.dart      # AI 调度：引擎走子触发/过期结果作废、支招搜索、人机重复禁走阈值
+│   │       ├── game_page_clock.dart   # 棋钟：初始化/起停/扣时、超时判负、顶部棋钟栏 UI（仅人人非残局非自摆局）
+│   │       ├── game_page_online.dart  # 局域网联机：回调注册/清理、着法与全量状态收发、悔棋/求和/认输流转、断线重连同步
+│   │       ├── game_page_sandbox.dart # 沙盘推演：进入/退出/杀棋提示与相关状态（分支试走、退出逐步 undo 复原）
+│   │       └── game_page_endgame.dart # 残局挑战：正解变着树游历、棋谱应着、偏离后 AI 接管、研究模式、专属结算弹窗
 │   ├── lobby_page.dart            # 局域网对战大厅（开房/加入、房间就绪面板、Host 裁断开局、断线重置）
 │   ├── banqi_game_page.dart       # 翻棋对战页（人人 / 人机 / 局域网联机三模式，无棋钟/历史/沙盘；联机走 Host 同盘起局·动作收发·断线遮罩，AI 走子异步思考、悔棋双撤）
 │   ├── endgame_page.dart          # 残局分类页（各大题集入口与累计通关进度）
@@ -314,10 +323,11 @@ lib/
     ├── game_record_service.dart   # 对局记录服务（JSON 单键整表持久化、60 局 FIFO、存档位覆盖、版本监听驱动列表刷新）
     ├── custom_position_service.dart # 自摆收藏局面服务（单键整表 JSON、同 FEN 去重、50 条 FIFO、单条损坏只丢该条）
     ├── settings_service.dart      # AppSettings 单例（shared_preferences 持久化，加载失败静默回退默认值）
+    ├── app_version_service.dart   # 应用版本信息（package_info_plus 惰性读取并缓存；局域网握手交换包版本，版本不符时提示具体版本号）
     ├── backup_service.dart        # 存档备份/还原（prefs 全键类型标记 JSON 剪贴板往返，导入后刷新各内存服务）
     ├── opening_book_service.dart  # 开局库 asset 加载（失败置空回退搜索）
     ├── lan_server_service.dart    # 局域网对战服务（消息协议 + Host 服务端 / Guest 客户端单例，ChangeNotifier）
-    ├── lan_ws/                    # WebSocket 平台抽象（条件导入：原生 dart:io / Web dart:html）
+    ├── lan_ws/                    # WebSocket 平台抽象（条件导入：原生 dart:io / Web package:web）
     ├── endgame_service.dart       # 残局题集 asset 加载与通关进度持久化（分类登记/题集取读/首个未通关）
     ├── ai_log.dart                # 应用内 AI 日志缓冲
     └── sound_service.dart         # 音效服务（受设置页总开关控制；静态播放器页面退出不销毁，被销毁后惰性重建防跨局哑火）
@@ -332,8 +342,10 @@ tool/                              # 开发机造谱工具（App 不依赖，pgn
 ├── gen_endgame.dart               # eglib 残局谱 → 题集 JSON（线性正解链）
 ├── gen_endgame_xqf.dart           # XQF 古谱 → 题集 JSON（变着树全树校验；和局题放宽收录）
 ├── gen_endgame_qp.dart            # QP 杀局谱 → 题集 JSON（AND-OR 证杀 ≤4 整步强制杀 + 单题缓存）
+├── selfplay.dart                  # 引擎自弈 A/B 裁判（同构建互搏校验搜索自洽/回归，跨构建对比是否涨棋）
 ├── qp_lib.dart                    # QP 解码库（ccf0 魔数摆子表 + 码表 A/B/C/D 候选与定案表）
 ├── xqf_lib.dart                   # XQF 解码库（明文/加密版摆子表 + 变着树）
+├── xqf_probe.dart                 # XQF 解码一次性探针（摆子/坐标行序映射与 eglib 同名题 FEN 对拍）
 └── book_lib.dart                  # 造谱纯函数库（ICCS/云库坐标、FEN 导出、选着加权、库 JSON 渲染）
 ```
 

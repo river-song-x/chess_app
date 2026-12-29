@@ -1,41 +1,48 @@
-// Web 平台（dart:html）WebSocket 实现
+// Web 平台（package:web）WebSocket 实现
 // 浏览器只能做客户端连接，不能监听端口
+//
+// 第 10 步：由已弃用的 dart:html 迁移到 package:web + dart:js_interop。
+// 底层调用的仍是浏览器原生 WebSocket（同一 DOM 对象、同一 RFC 6455 协议），
+// 对安卓服务端的连接行为与迁移前完全一致；差异仅在 Dart 侧写法：
+// dart:html 的 onMessage/onOpen 是 Dart Stream，package:web 暴露的是 DOM
+// 事件属性（onmessage 等，需把闭包 .toJS 成 JSFunction 再赋值）。
 
 import 'dart:async';
-// ignore: deprecated_member_use, avoid_web_libraries_in_flutter
-import 'dart:html' as html;
+import 'dart:js_interop';
+
+import 'package:web/web.dart' as web;
 
 /// 平台 WebSocket 连接包装（Web 实现）
 class PlatformWebSocket {
-  final html.WebSocket _ws;
+  final web.WebSocket _ws;
   final StreamController<String> _controller = StreamController<String>();
 
   PlatformWebSocket._(this._ws) {
-    _ws.onMessage.listen((event) {
-      final data = event.data;
+    _ws.onmessage = ((web.MessageEvent event) {
+      final data = event.data.dartify();
       if (data is String) _controller.add(data);
-    });
-    _ws.onClose.listen((_) {
+    }).toJS;
+    _ws.onclose = ((web.Event _) {
       if (!_controller.isClosed) _controller.close();
-    });
-    _ws.onError.listen((_) {
+    }).toJS;
+    _ws.onerror = ((web.Event _) {
       if (!_controller.isClosed) _controller.close();
-    });
+    }).toJS;
   }
 
   Stream<String> get messages => _controller.stream;
 
-  void send(String data) => _ws.send(data);
+  void send(String data) => _ws.send(data.toJS);
 
   Future<void> close([int code = 1000, String reason = '']) async {
     _ws.close(code, reason);
     await _controller.close();
   }
 
-  /// 连接到指定 WebSocket URL（Web dart:html）
+  /// 连接到指定 WebSocket URL（Web package:web）
   static Future<PlatformWebSocket> connect(String url,
       {Duration timeout = const Duration(seconds: 5)}) async {
-    final ws = html.WebSocket(url);
+    final ws = web.WebSocket(url);
     final completer = Completer<PlatformWebSocket>();
     final timer = Timer(timeout, () {
       if (!completer.isCompleted) {
@@ -43,19 +50,21 @@ class PlatformWebSocket {
             TimeoutException('WebSocket 连接超时: $url', timeout));
       }
     });
-    unawaited(ws.onOpen.first.then((_) {
+    // 连接阶段挂一次性 open/error；open 成功后由构造函数接管
+    // message/close/error（覆盖此处的一次性 error 处理器，此时 completer 已完成）。
+    ws.onopen = ((web.Event _) {
       timer.cancel();
       if (!completer.isCompleted) {
         completer.complete(PlatformWebSocket._(ws));
       }
-    }));
-    unawaited(ws.onError.first.then((_) {
+    }).toJS;
+    ws.onerror = ((web.Event _) {
       timer.cancel();
       if (!completer.isCompleted) {
         completer.completeError(
             Exception('WebSocket 连接失败: $url'));
       }
-    }));
+    }).toJS;
     return completer.future;
   }
 

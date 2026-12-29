@@ -22,6 +22,10 @@ class ChessBoardWidget extends StatefulWidget {
   final bool flip; // 是否 180° 翻转视角（玩家执黑时让自己的子始终在下方）
   final Move? hintMove; // 支招高亮：推荐走法的起点/终点标记（仅对局页传入，默认无）
   final ReviewOverlay? review; // 复盘叠加层：推荐着箭头 + 评级角标（仅回放复盘模式传入）
+  // 无障碍：按格点击回调（仅对局页传入）。非空时棋盘叠加一层可聚焦/可激活的
+  // 交叉点语义节点，激活即回调此方法走与手指点击完全相同的走子入口；
+  // 为 null（摆盘/回放页）则维持原视觉语义，不产生结构化标注。
+  final void Function(Point<int> cell)? onCellTap;
 
   const ChessBoardWidget({
     super.key,
@@ -31,6 +35,7 @@ class ChessBoardWidget extends StatefulWidget {
     this.flip = false,
     this.hintMove,
     this.review,
+    this.onCellTap,
   });
 
   @override
@@ -130,43 +135,119 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
         final ch = metrics.ch;
         final pieceRadius = cw * 0.42;
 
+        // 视觉层：纯绘制。传入了 onCellTap 时整体用 ExcludeSemantics 包起，
+        // 避免棋子内的 Text 泄漏成零散、重复且可能暴露暗子的噪声语义节点，
+        // 改由下方结构化的交叉点语义按钮统一表达。
+        final visuals = <Widget>[
+          CustomPaint(
+            size: size,
+            painter: ChessGridPainter(board: board, flip: flip),
+          ),
+          ..._buildLegalMoveIndicators(px, py, cw, ch),
+          // 尸体画在活子之前：攻击方落地时正好压在尸体上层，无缝接管
+          ..._buildGhost(px, py, cw, ch, pieceRadius),
+          ..._buildPieces(px, py, cw, ch, pieceRadius),
+          if (board.isDarkMode)
+            ..._buildEatenPieces(px, py, cw, ch, pieceRadius),
+          // 支招标记画在最上层：起点套环、终点圆点，浮于棋子之上
+          ..._buildHintMarkers(px, py, cw, ch, pieceRadius),
+          // 复盘叠加层（推荐着箭头 + 评级角标）画在最顶层，忽略手势
+          if (review != null && !review!.isEmpty)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  size: size,
+                  painter: ReviewPainter(
+                    overlay: review!,
+                    flip: flip,
+                    metrics: metrics,
+                    radius: pieceRadius,
+                  ),
+                ),
+              ),
+            ),
+        ];
+
+        // 无障碍：仅对局页（传入 onCellTap）构建可聚焦、可激活的交叉点语义
+        // 节点；其余页面为 null → 不构建、也不排除原视觉语义，零回退。
+        final cellSemantics = widget.onCellTap == null
+            ? const <Widget>[]
+            : _buildCellSemantics(px, py, cw, ch);
+
         return SizedBox(
           width: size.width,
           height: size.height,
           child: Stack(
             children: [
-              CustomPaint(
-                size: size,
-                painter: ChessGridPainter(board: board, flip: flip),
-              ),
-              ..._buildLegalMoveIndicators(px, py, cw, ch),
-              // 尸体画在活子之前：攻击方落地时正好压在尸体上层，无缝接管
-              ..._buildGhost(px, py, cw, ch, pieceRadius),
-              ..._buildPieces(px, py, cw, ch, pieceRadius),
-              if (board.isDarkMode)
-                ..._buildEatenPieces(px, py, cw, ch, pieceRadius),
-              // 支招标记画在最上层：起点套环、终点圆点，浮于棋子之上
-              ..._buildHintMarkers(px, py, cw, ch, pieceRadius),
-              // 复盘叠加层（推荐着箭头 + 评级角标）画在最顶层，忽略手势
-              if (review != null && !review!.isEmpty)
+              if (cellSemantics.isEmpty)
+                ...visuals
+              else
                 Positioned.fill(
-                  child: IgnorePointer(
-                    child: CustomPaint(
-                      size: size,
-                      painter: ReviewPainter(
-                        overlay: review!,
-                        flip: flip,
-                        metrics: metrics,
-                        radius: pieceRadius,
-                      ),
-                    ),
-                  ),
+                  child: ExcludeSemantics(child: Stack(children: visuals)),
                 ),
+              ...cellSemantics,
             ],
           ),
         );
       },
     );
+  }
+
+  /// 为「有子 / 可落子 / 已选中」的交叉点生成语义按钮节点：读屏用户逐个聚焦，
+  /// 激活时经 [ChessBoardWidget.onCellTap] 复用与手指点击完全相同的走子入口。
+  /// 位置按真实行列经 [BoardMetrics.toDisplay] 反演到显示坐标，与绘制同源。
+  List<Widget> _buildCellSemantics(double px, double py, double cw, double ch) {
+    final nodes = <Widget>[];
+    final legal = widget.legalMoves;
+    for (int r = 0; r < 10; r++) {
+      for (int c = 0; c < 9; c++) {
+        final piece = board.pieces[r][c];
+        final isSel = selectedPoint?.x == r && selectedPoint?.y == c;
+        final isLegal = legal.any((p) => p.x == r && p.y == c);
+        if (piece == null && !isLegal && !isSel) continue; // 只标注可操作格
+        final disp = BoardMetrics.toDisplay(Point<int>(r, c), flip);
+        final center = Offset(px + disp.y * cw, py + disp.x * ch);
+        nodes.add(
+          Positioned(
+            left: center.dx - cw / 2,
+            top: center.dy - ch / 2,
+            width: cw,
+            height: ch,
+            child: Semantics(
+              button: true,
+              selected: isSel,
+              label: _cellLabel(r, c, piece, isSel, isLegal),
+              onTap: () => widget.onCellTap!(Point<int>(r, c)),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        );
+      }
+    }
+    return nodes;
+  }
+
+  /// 单元格朗读文案：位置（真实行列，1 基）+ 内容 + 状态。
+  /// 暗子（dark/banqi 未翻明）只报「暗子」不泄露真实身份/颜色，与 [ChessPiece.name]
+  /// 未翻明返空保持一致；明子报「红方/黑方 + 汉字」。
+  String _cellLabel(
+    int r,
+    int c,
+    ChessPiece? piece,
+    bool isSel,
+    bool isLegal,
+  ) {
+    final String what;
+    if (piece == null) {
+      what = isLegal ? '可走的空位' : '空位';
+    } else if (board.mode != GameMode.normal && !piece.revealed) {
+      what = isLegal ? '可吃的暗子' : '暗子';
+    } else {
+      what = '${piece.color == ChessColor.red ? '红方' : '黑方'}${piece.name}';
+    }
+    final sb = StringBuffer('${r + 1}行${c + 1}列，$what');
+    if (isSel) sb.write('，已选中');
+    return sb.toString();
   }
 
   /// 支招标记：琥珀色——起点套环提示动哪子，终点圆点提示落到哪；
