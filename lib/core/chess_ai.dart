@@ -257,18 +257,16 @@ class ChessAI {
   }) {
     // 获取 AI 方所有安全合法走法，并受重复禁走约束：
     // 剔同形促第 limit+1 次的禁着；被掏空时返回 null，交由对局层裁断（判和/判负）
-    final List<Move> allMoves = repetitionOutcome(board, aiColor, repeatLimit)
-        .playable;
+    final List<Move> allMoves = repetitionOutcome(
+      board,
+      aiColor,
+      repeatLimit,
+    ).playable;
     if (allMoves.isEmpty) return null;
 
     // 按难度选择搜索深度
     if (difficulty == AIDifficulty.easy) {
-      return _getBestMoveWithDepth(
-        board,
-        aiColor,
-        allMoves,
-        depth: 1,
-      );
+      return _getBestMoveWithDepth(board, aiColor, allMoves, depth: 1);
     }
 
     if (difficulty == AIDifficulty.medium) {
@@ -281,12 +279,7 @@ class ChessAI {
     }
 
     // 困难难度使用深度 3（若觉得不够难再加迭代加深）
-    return _getBestMoveWithDepth(
-      board,
-      aiColor,
-      allMoves,
-      depth: 3,
-    );
+    return _getBestMoveWithDepth(board, aiColor, allMoves, depth: 3);
   }
 
   /// 按指定搜索深度获取最佳走法
@@ -445,8 +438,11 @@ class ChessAI {
   }) {
     // 重复禁走约束在根入口一次性过滤：剔除同形促成禁着；
     // 被掏空返回 null（非“无合法走”而是“无合规可走”），交由对局层裁断判和/判负
-    final List<Move> allMoves = repetitionOutcome(board, aiColor, repeatLimit)
-        .playable;
+    final List<Move> allMoves = repetitionOutcome(
+      board,
+      aiColor,
+      repeatLimit,
+    ).playable;
     if (allMoves.isEmpty) return null;
     if (allMoves.length == 1) return allMoves.first;
     if (maxDepth < 1) return allMoves.first;
@@ -523,7 +519,11 @@ class ChessAI {
     // 剔除口径须与对局一致，否则“最佳分”会与玩家当时可选项不符
     final allMoves = repetitionOutcome(board, mover, repeatLimit).playable;
     if (allMoves.isEmpty) {
-      return const PositionAnalysis(bestMove: null, score: -mateScore, depth: 0);
+      return const PositionAnalysis(
+        bestMove: null,
+        score: -mateScore,
+        depth: 0,
+      );
     }
 
     // 独立建表：每次分析自成一次完整搜索，与对局走子的表互不污染
@@ -740,8 +740,7 @@ class ChessAI {
       board.pieces[move.from.x][move.from.y] = movingPiece;
       board.pieces[move.to.x][move.to.y] = backup;
       // 达阈本欲禁，但若被移动子正被对方单方捉（躲捉）则豁免，把变着压力留给捉方
-      if (banned &&
-          !_isChaseEvasion(board, move.from.x, move.from.y, mover)) {
+      if (banned && !_isChaseEvasion(board, move.from.x, move.from.y, mover)) {
         if (inCheck) hasCheckBan = true;
       } else {
         playable.add(move);
@@ -1351,32 +1350,143 @@ class ChessAI {
   static bool kEvalHangingMajor =
       false; // P1-d 大子悬兵化（主 A/B 头对头 50% 未过 53% 门槛，维持默认关，留待 P3 精调后复测）
 
+  /// P2 评估项独立开关：先合入默认关，逐项过 A/B 门槛后再开
+  static bool kEvalPhase = false; // P2-1 阶段感知（王安全衰减/残局将 PST）
+  static bool kEvalMobility = false; // P2-2 机动性（马/炮）
+  static bool kEvalPawnStructure = false; // P2-3 兵型（连兵/叠兵/通路兵）
+
+  /// P2-1 阶段感知系数：残局王安全残余权重分子下限；
+  /// 衰减系数 = (phase + floor) / (12 + floor)，phase ∈ [0..12]（双方车马炮总数上限），
+  /// phase=12 恒为 1.0（开局不衰减），phase=0 收敛到 floor/(12+floor)，全程非负不倒号
+  static int kPhaseKingFloor = 2;
+
   static const int _noAttacker = 0x7FFF; // minAtk 表"无攻击者"哨兵
 
   // P1-b 王安全系数（保守初值，P3 坐标下降精调；量级参照：缺双士≈半马）
-  static const int kMissingAdvisor1 = 40; // 缺一士
-  static const int kMissingAdvisor2 = 120; // 缺双士
-  static const int kMissingElephant1 = 25; // 缺一象
-  static const int kMissingElephant2 = 60; // 缺双象
-  static const int kKingFileRook = 20; // 将门列被敌方无架车直射/列
-  static const int kKingFileCannon = 10; // 将门列被敌炮隔一架瞄准/列
-  static const int kKingNeighborAtk = 15; // 九宫邻格被敌攻击标记/格
-  static const int kKingNeighborCap = 45; // 邻格压迫罚分上限
+  // 可调系数（非 const）：供 tool/selfplay.dart --weights 坐标下降覆写
+  static int kMissingAdvisor1 = 40; // 缺一士
+  static int kMissingAdvisor2 = 120; // 缺双士
+  static int kMissingElephant1 = 25; // 缺一象
+  static int kMissingElephant2 = 60; // 缺双象
+  static int kKingFileRook = 20; // 将门列被敌方无架车直射/列
+  static int kKingFileCannon = 10; // 将门列被敌炮隔一架瞄准/列
+  static int kKingNeighborAtk = 15; // 九宫邻格被敌攻击标记/格
+  static int kKingNeighborCap = 45; // 邻格压迫罚分上限
 
   // P1-c 子力协同系数（保守初值，P3 统一精调）
-  static const int kRookOpenFile = 20; // 车占通路（此列无双方兵）
-  static const int kRookHalfOpenFile = 10; // 车占半通路（仅对方兵）
-  static const int kRookRiverLine = 30; // 车沿河（evalRow 4-5）
-  static const int kRookCenterFile = 20; // 车占中路（c==4）
-  static const int kRookPawnRank = 25; // 车压兵林线（evalRow==6）
-  static const int kRookBottomRank = 15; // 车沉底（evalRow==9，非初始位）
-  static const int kCannonSameKnightCol = 10; // 炮与己方马同列（马后炮潜在形）
-  static const int kKnightLinked = 8; // 联环马（互保对）每方得分
+  static int kRookOpenFile = 20; // 车占通路（此列无双方兵）
+  static int kRookHalfOpenFile = 10; // 车占半通路（仅对方兵）
+  static int kRookRiverLine = 30; // 车沿河（evalRow 4-5）
+  static int kRookCenterFile = 20; // 车占中路（c==4）
+  static int kRookPawnRank = 25; // 车压兵林线（evalRow==6）
+  static int kRookBottomRank = 15; // 车沉底（evalRow==9，非初始位）
+  static int kCannonSameKnightCol = 10; // 炮与己方马同列（马后炮潜在形）
+  static int kKnightLinked = 8; // 联环马（互保对）每方得分
 
   // P1-d 大子悬兵化罚分：刻意低于 1/4 子力理论值（车 900/4=225 只用 60），
   // 宁可补漏不可畏缩——吃兵不入 qsearch 清算链，大子被兵蚕食只能靠静态补漏
-  static const int kHangMajorRook = 60; // 挂车
-  static const int kHangMajorKnightCannon = 50; // 挂马/挂炮
+  static int kHangMajorRook = 60; // 挂车
+  static int kHangMajorKnightCannon = 50; // 挂马/挂炮
+
+  // P2-2 机动性系数（马/炮）：马按可达步数计分（每马≤8，双马≤16 步）；
+  // 炮区分“平移空格（封顶防窝底线空旷炮吃满）”与“隔架后敌子瞄准”，
+  // 单炮上限 = cannonSpaceCap + 4*cannonAimStep = 26，双炮 ≤52，低于半个大子
+  static int kKnightMobilityStep = 3; // 马每可达步
+  static int kCannonSpaceStep = 1; // 炮每平移空格
+  static int kCannonSpaceCap = 6; // 炮平移空格计分上限（四向合并）
+  static int kCannonAimStep = 5; // 炮隔架后首个子为敌子：每向有效瞄准
+
+  // P2-3 兵型系数：连兵奖励、叠兵惩罚、通路兵（基础 + 推进步 × 系数，
+  // 并按 phase 做残局加权：开局残余 floor/(12+floor)，残局 100%）
+  static int kPawnConnected = 10; // 相邻列连兵每对
+  static int kPawnStacked = 12; // 同列叠兵每对扣分
+  static int kPawnPassedBase = 6; // 通路兵基础分
+  static int kPawnPassedRankStep = 3; // 通路兵每推进一行加分
+  static int kPawnPassedPhaseFloor = 2; // 通路兵残局加权下限分子
+
+  /// 可调评估系数的默认值表（键名即 --weights 覆写的 key）；
+  /// 新增可调系数时必须同步加入此表，resetEvalWeights 才能完整还原
+  static const Map<String, int> evalWeightDefaults = {
+    'missingAdvisor1': 40,
+    'missingAdvisor2': 120,
+    'missingElephant1': 25,
+    'missingElephant2': 60,
+    'kingFileRook': 20,
+    'kingFileCannon': 10,
+    'kingNeighborAtk': 15,
+    'kingNeighborCap': 45,
+    'rookOpenFile': 20,
+    'rookHalfOpenFile': 10,
+    'rookRiverLine': 30,
+    'rookCenterFile': 20,
+    'rookPawnRank': 25,
+    'rookBottomRank': 15,
+    'cannonSameKnightCol': 10,
+    'knightLinked': 8,
+    'hangMajorRook': 60,
+    'hangMajorKnightCannon': 50,
+    'phaseKingFloor': 2,
+    'knightMobilityStep': 3,
+    'cannonSpaceStep': 1,
+    'cannonSpaceCap': 6,
+    'cannonAimStep': 5,
+    'pawnConnected': 10,
+    'pawnStacked': 12,
+    'pawnPassedBase': 6,
+    'pawnPassedRankStep': 3,
+    'pawnPassedPhaseFloor': 2,
+  };
+
+  static final Map<String, void Function(int)> _evalWeightSetters = {
+    'missingAdvisor1': (v) => kMissingAdvisor1 = v,
+    'missingAdvisor2': (v) => kMissingAdvisor2 = v,
+    'missingElephant1': (v) => kMissingElephant1 = v,
+    'missingElephant2': (v) => kMissingElephant2 = v,
+    'kingFileRook': (v) => kKingFileRook = v,
+    'kingFileCannon': (v) => kKingFileCannon = v,
+    'kingNeighborAtk': (v) => kKingNeighborAtk = v,
+    'kingNeighborCap': (v) => kKingNeighborCap = v,
+    'rookOpenFile': (v) => kRookOpenFile = v,
+    'rookHalfOpenFile': (v) => kRookHalfOpenFile = v,
+    'rookRiverLine': (v) => kRookRiverLine = v,
+    'rookCenterFile': (v) => kRookCenterFile = v,
+    'rookPawnRank': (v) => kRookPawnRank = v,
+    'rookBottomRank': (v) => kRookBottomRank = v,
+    'cannonSameKnightCol': (v) => kCannonSameKnightCol = v,
+    'knightLinked': (v) => kKnightLinked = v,
+    'hangMajorRook': (v) => kHangMajorRook = v,
+    'hangMajorKnightCannon': (v) => kHangMajorKnightCannon = v,
+    'phaseKingFloor': (v) => kPhaseKingFloor = v,
+    'knightMobilityStep': (v) => kKnightMobilityStep = v,
+    'cannonSpaceStep': (v) => kCannonSpaceStep = v,
+    'cannonSpaceCap': (v) => kCannonSpaceCap = v,
+    'cannonAimStep': (v) => kCannonAimStep = v,
+    'pawnConnected': (v) => kPawnConnected = v,
+    'pawnStacked': (v) => kPawnStacked = v,
+    'pawnPassedBase': (v) => kPawnPassedBase = v,
+    'pawnPassedRankStep': (v) => kPawnPassedRankStep = v,
+    'pawnPassedPhaseFloor': (v) => kPawnPassedPhaseFloor = v,
+  };
+
+  /// 覆写评估系数：返回未识别的键名列表（调用方负责报错退出）；
+  /// 已识别的键立即生效，不触碰默认值表
+  static List<String> applyEvalWeights(Map<String, int> weights) {
+    final unknown = <String>[];
+    weights.forEach((key, value) {
+      final setter = _evalWeightSetters[key];
+      if (setter == null) {
+        unknown.add(key);
+      } else {
+        setter(value);
+      }
+    });
+    return unknown;
+  }
+
+  /// 将全部可调评估系数还原为编译期默认值（A/B 分色切换时配合使用）
+  static void resetEvalWeights() {
+    evalWeightDefaults.forEach((key, value) => _evalWeightSetters[key]!(value));
+  }
 
   // idx = r*9+c；Uint8List 计数封顶 255 足够（全盘才 32 子）
   static final Uint8List _atkRed = Uint8List(90); // 被红方攻击计数（=红方保护己子）
@@ -1395,10 +1505,19 @@ class ChessAI {
   static final Int16List _majorC = Int16List(16); // 炮
   static final Int16List _majorN = Int16List(16); // 马
   static int _nRook = 0, _nCannon = 0, _nKnight = 0;
+  // 挂兵判定静态缓冲（M0：替代每次 evaluateBoard 的 List<List<int>> 堆分配）：
+  // 扁平 [r,c,side,baseVal]，按 _nPawn 切片读取；全盘最多 32 枚兵，
+  // 随机测试盘超 32 枚时丢弃溢出（实战胜负由搜索清算，漏计无害）
+  static final Int16List _pawnBuf = Int16List(32 * 4);
+  static int _nPawn = 0;
 
-  // P1-b 顺带计数静态缓冲（同款"清零复用"）
-  static final Uint8List _ksCnt = Uint8List(8);
+  // P1-b/P2-1 顺带计数静态缓冲（同款"清零复用"）：10 项含马数供 phase 计算
+  static final Uint8List _ksCnt = Uint8List(10);
   static final Uint16List _kingIdx = Uint16List(2);
+  // P2-2 机动性顺带计数（_buildAttackMaps 清零累计）：
+  // [0]=马可达步总数 [1]=炮四向平移空格总数 [2]=炮隔架敌子瞄准方向数
+  static final Int16List _mobRed = Int16List(3);
+  static final Int16List _mobBlack = Int16List(3);
 
   /// 重建双方攻击计数图（仅非暗棋调用；每次 evaluateBoard 清零重建，
   /// 递归串行无竞态，与 _tt/_killers 同款"静态复用缓冲"模式）
@@ -1407,6 +1526,12 @@ class ChessAI {
     _atkBlack.fillRange(0, 90, 0);
     _minAtkRed.fillRange(0, 90, _noAttacker);
     _minAtkBlack.fillRange(0, 90, _noAttacker);
+    // P2-2 机动性计数：仅在开关开启时清零/累计（默认关零额外开销）
+    final mobOn = kEvalMobility;
+    if (mobOn) {
+      _mobRed.fillRange(0, 3, 0);
+      _mobBlack.fillRange(0, 3, 0);
+    }
     for (int r = 0; r < 10; r++) {
       for (int c = 0; c < 9; c++) {
         final p = board.pieces[r][c];
@@ -1414,6 +1539,7 @@ class ChessAI {
         final isRed = p.color == ChessColor.red;
         final atk = isRed ? _atkRed : _atkBlack;
         final minAtk = isRed ? _minAtkRed : _minAtkBlack;
+        final mob = isRed ? _mobRed : _mobBlack;
         final val = pieceBaseValues[p.type] ?? 0;
         // 标记一格受 attack：计数 +1，并记录最廉价攻击者
         void mark(int rr, int cc) {
@@ -1443,13 +1569,18 @@ class ChessAI {
           case ChessType.knight:
             // 8 目标格逐格查马腿（腿=马位朝目标 2 分量方向第一步；
             // 目标界内时腿位必界内，几何保证，先验范围再读腿格）
+            int reach = 0;
             for (final d in _knightAttackOffsets) {
               final tr = r + d[0], tc = c + d[1];
               if (tr < 0 || tr > 9 || tc < 0 || tc > 8) continue;
               final legR = r + (d[0].abs() == 2 ? d[0].sign : 0);
               final legC = c + (d[1].abs() == 2 ? d[1].sign : 0);
-              if (board.pieces[legR][legC] == null) mark(tr, tc);
+              if (board.pieces[legR][legC] == null) {
+                mark(tr, tc);
+                reach++;
+              }
             }
+            if (mobOn) mob[0] += reach;
             break;
           case ChessType.rook:
             // 4 向射线至阻挡（落点含第一阻挡子，反查同样攻击该子所在格）
@@ -1471,10 +1602,13 @@ class ChessAI {
             break;
           case ChessType.cannon:
             // 4 向越过第一个子（架）后继续射线至第二个阻挡（含），途中攻击
+            int space = 0;
+            int aims = 0;
             for (final d in _orthogonalDirs) {
               int rr = r + d[0], cc = c + d[1];
               while (rr >= 0 && rr <= 9 && cc >= 0 && cc <= 8) {
                 if (board.pieces[rr][cc] != null) break; // 撞到架
+                if (mobOn) space++;
                 rr += d[0];
                 cc += d[1];
               }
@@ -1482,10 +1616,19 @@ class ChessAI {
               cc += d[1]; // 跨过架
               while (rr >= 0 && rr <= 9 && cc >= 0 && cc <= 8) {
                 mark(rr, cc);
-                if (board.pieces[rr][cc] != null) break; // 第二阻挡，命中它
+                final target = board.pieces[rr][cc];
+                if (target != null) {
+                  // 第二阻挡：仅敌子算有效瞄准（己子挡路不算威胁）
+                  if (mobOn && target.color != p.color) aims++;
+                  break; // 第二阻挡，命中它
+                }
                 rr += d[0];
                 cc += d[1];
               }
+            }
+            if (mobOn) {
+              mob[1] += space;
+              mob[2] += aims;
             }
             break;
           case ChessType.advisor:
@@ -1527,14 +1670,15 @@ class ChessAI {
     // 注意必须用 plyCount：快照盘 history 仅还原本最近 2 步，
     // 直接用 history.length 会让本门控在中残局永久开启（已踩坑）
     final devPhase = !board.isDarkMode && board.plyCount <= 24;
-    // 收集兵的信息 [行, 列, 归属方(0=红/1=黑), 基础价值]，
+    // 收集兵的信息 [行, 列, 归属方(0=红/1=黑), 基础价值] 到静态缓冲，
     // 扫描完整盘后统一做挂兵判定（攻击判定需要全盘信息）
-    final occupied = <List<int>>[];
-    // P1-b 王安全统计（同一次 90 格扫描顺带完成，不新增遍历）：
-    // [0..1]士数 [2..3]象数 [4..5]车数 [6..7]炮数（偶=红 奇=黑）；将位 idx+1，0=缺失
+    _nPawn = 0;
+    // P1-b/P2-1 王安全与阶段统计（同一次 90 格扫描顺带完成，不新增遍历）：
+    // [0..1]士数 [2..3]象数 [4..5]车数 [6..7]炮数 [8..9]马数
+    // （偶=红 奇=黑）；将位 idx+1，0=缺失
     final ksCnt = _ksCnt;
     final kingIdx = _kingIdx;
-    ksCnt.fillRange(0, 8, 0);
+    ksCnt.fillRange(0, 10, 0);
     kingIdx.fillRange(0, 2, 0);
     // P1-c 协同收集（同样顺带完成）：双方各列兵数 + 车/炮/马位清单
     final coordOn = kEvalCoordination && !board.isDarkMode;
@@ -1573,7 +1717,7 @@ class ChessAI {
           case ChessType.king:
             kingIdx[side] = r * 9 + c + 1;
           case ChessType.knight:
-            break;
+            ksCnt[8 + side]++;
           case ChessType.pawn:
             if (coordOn) {
               if (side == 0) {
@@ -1659,17 +1803,29 @@ class ChessAI {
         // 静态惩罚再插手属双重计分；且安静攻击不在静态搜索推演范围内，
         // 偶数深度下 AI 无暇应答，任何大子活动都背着地雷，实测导致
         // “只敢推卒、被吃不回”的畏缩症；而吃兵被静态搜索排除，需静态惩罚补漏
-        if (evalType == ChessType.pawn) {
-          occupied.add([r, c, evalColor == ChessColor.red ? 0 : 1, baseVal]);
+        if (evalType == ChessType.pawn && _nPawn < 32) {
+          final b = _nPawn * 4;
+          _pawnBuf[b] = r;
+          _pawnBuf[b + 1] = c;
+          _pawnBuf[b + 2] = evalColor == ChessColor.red ? 0 : 1;
+          _pawnBuf[b + 3] = baseVal;
+          _nPawn++;
         }
       }
     }
 
+    // P2-1/P2-3 共用阶段相位：双方剩余车马炮总数（上限 12，异常盘钳制）
+    final int phase = min(
+      12,
+      ksCnt[4] + ksCnt[5] + ksCnt[6] + ksCnt[7] + ksCnt[8] + ksCnt[9],
+    );
+
     // —— 挂兵惩罚：被对方攻击且无己方保护的兵，扣半个兵值。
     // 大子送子由搜索按完整子力价清算，这里只补静态搜索看不见吃兵的漏 ——
-    for (final info in occupied) {
-      final r = info[0], c = info[1];
-      final owner = info[2] == 0 ? ChessColor.red : ChessColor.black;
+    for (int i = 0; i < _nPawn; i++) {
+      final b = i * 4;
+      final r = _pawnBuf[b], c = _pawnBuf[b + 1];
+      final owner = _pawnBuf[b + 2] == 0 ? ChessColor.red : ChessColor.black;
       final foe = owner == ChessColor.red ? ChessColor.black : ChessColor.red;
       if (mover != null && owner == mover) continue; // 行棋方可应救，非即时损失
       final underAttack = useMaps
@@ -1679,7 +1835,7 @@ class ChessAI {
           ? (owner == ChessColor.red ? _atkRed : _atkBlack)[r * 9 + c] > 0
           : _isAttackedBy(board, r, c, owner);
       if (underAttack && !guarded) {
-        final penalty = info[3] ~/ 2;
+        final penalty = _pawnBuf[b + 3] ~/ 2;
         if (owner == aiColor) {
           score -= penalty; // AI 自己的子白送 → 减分
         } else {
@@ -1688,9 +1844,78 @@ class ChessAI {
       }
     }
 
+    // —— P2-3 兵型：连兵 / 叠兵 / 通路兵（通路兵按 phase 做残局加权）。
+    // 直接遍历静态兵缓冲两两比较（O(兵²)≤100 次），不依赖攻击图；暗棋短路 ——
+    if (kEvalPawnStructure && !board.isDarkMode) {
+      int redStruct = 0;
+      int blackStruct = 0;
+      // 连兵/叠兵：同方兵两两比较
+      for (int i = 0; i < _nPawn; i++) {
+        final bi = i * 4;
+        final ri = _pawnBuf[bi], ci = _pawnBuf[bi + 1];
+        final si = _pawnBuf[bi + 2]; // 0=红 / 1=黑
+        for (int j = i + 1; j < _nPawn; j++) {
+          final bj = j * 4;
+          if (_pawnBuf[bj + 2] != si) continue;
+          final rj = _pawnBuf[bj], cj = _pawnBuf[bj + 1];
+          final dc = (ci - cj).abs();
+          final dr = (ri - rj).abs();
+          int delta = 0;
+          if (dc == 0) {
+            delta -= kPawnStacked; // 同列叠兵
+          } else if (dc == 1 && dr <= 1) {
+            delta += kPawnConnected; // 相邻列且行差≤1 的连兵
+          }
+          if (si == 0) {
+            redStruct += delta;
+          } else {
+            blackStruct += delta;
+          }
+        }
+      }
+      // 通路兵：前方同列/邻列无敌兵；按推进度计分并按 phase 残局加权
+      final int passedFloor = max(0, kPawnPassedPhaseFloor);
+      final int passedDenom = 12 + passedFloor;
+      for (int i = 0; i < _nPawn; i++) {
+        final b = i * 4;
+        final r = _pawnBuf[b], c = _pawnBuf[b + 1], s = _pawnBuf[b + 2];
+        bool blocked = false;
+        for (int j = 0; j < _nPawn; j++) {
+          if (i == j) continue;
+          final bj = j * 4;
+          if (_pawnBuf[bj + 2] == s) continue;
+          if ((_pawnBuf[bj + 1] - c).abs() > 1) continue;
+          final er = _pawnBuf[bj];
+          // 红兵向小行推进（敌兵行号更小为“在前方”），黑兵反之
+          if (s == 0 ? er < r : er > r) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
+        final evalRow = s == 1 ? r : 9 - r;
+        final adv = max(0, evalRow - 3); // 过初始位后的推进行数（0..6）
+        int bonus = kPawnPassedBase + kPawnPassedRankStep * adv;
+        bonus = bonus * (12 - phase + passedFloor) ~/ passedDenom;
+        if (s == 0) {
+          redStruct += bonus;
+        } else {
+          blackStruct += bonus;
+        }
+      }
+      score += aiColor == ChessColor.red
+          ? redStruct - blackStruct
+          : blackStruct - redStruct;
+    }
+
     // —— P1-b 王安全：缺士象 / 将门线暴露 / 九宫邻格压迫。
     // 依赖攻击计数图，故暗棋与 kEvalAttackMap=false 时整体短路 ——
     if (kEvalKingSafety && useMaps) {
+      // P2-1 阶段感知第一刀：仅王安全按剩余车马炮数衰减。
+      // phase 钳制在 [0..12]（正常盘每方最多 2 车 2 炮 2 马，合计 12）；
+      // floor 取非负防负值，系数 ∈ [0,1] 恒不倒号（残局不反向奖励受攻）
+      final int phaseFloor = max(0, kPhaseKingFloor);
+      final int phaseDenom = 12 + phaseFloor;
       for (int s = 0; s < 2; s++) {
         if (kingIdx[s] == 0) continue; // 将缺失（残局测试盘）不评
         final own = s == 0 ? ChessColor.red : ChessColor.black;
@@ -1752,8 +1977,30 @@ class ChessAI {
         }
         pen += min(neighbors, 3) * kKingNeighborAtk; // 上限 3 格 = -45
 
-        score += sign * (-pen); // pen 为风险分，计入分数
+        if (kEvalPhase) {
+          pen = pen * (phase + phaseFloor) ~/ phaseDenom;
+        }
+        // 符号：己方王城有险→对 aiColor 减分，对方有险→加分
+        // （曾写反成 sign * (-pen) 致己方暴露反加分，自弈 A/B 29:13 修正）
+        score += sign * pen;
       }
+    }
+
+    // —— P2-2 机动性：马可达步数 + 炮平移空格（封顶）+ 炮隔架敌子瞄准。
+    // 计数在 _buildAttackMaps 扫描顺带完成；暗棋/攻击图关闭时整体短路 ——
+    if (kEvalMobility && useMaps) {
+      final int spaceCap = max(0, kCannonSpaceCap);
+      final int redMob =
+          _mobRed[0] * kKnightMobilityStep +
+          min(_mobRed[1], spaceCap) * kCannonSpaceStep +
+          _mobRed[2] * kCannonAimStep;
+      final int blackMob =
+          _mobBlack[0] * kKnightMobilityStep +
+          min(_mobBlack[1], spaceCap) * kCannonSpaceStep +
+          _mobBlack[2] * kCannonAimStep;
+      score += aiColor == ChessColor.red
+          ? redMob - blackMob
+          : blackMob - redMob;
     }
 
     // —— P1-c 子力协同规则表：把原先只给车的手写小项推广成统一表。
